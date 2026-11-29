@@ -824,3 +824,12 @@ html[data-theme="neon"] * { scrollbar-color: color-mix(in srgb, var(--accent) 55
 .daygrid { display: grid; grid-template-columns: repeat(auto-fill, minmax(92px, 1fr)); gap: 8px; margin: 10px 0 12px; max-height: 50vh; overflow-y: auto; }
 .daygrid .btn { flex-direction: column; align-items: flex-start; gap: 2px; height: auto; padding: 8px 10px; border-left: 4px solid var(--c); text-align: left; }
 .daygrid .btn small { font-size: 11px; color: var(--muted); font-weight: 400; }
+.night-chips { display: flex; flex-wrap: wrap; gap: 6px; margin: 4px 0 8px; }
+.nights-row { display: flex; flex-wrap: wrap; gap: 6px; margin: 2px 0 8px 30px; }
+.night-run { display: flex; flex-direction: column; align-items: flex-start; gap: 1px; padding: 5px 10px; border: 1px solid var(--line); border-left: 4px solid var(--c); border-radius: 10px; background: var(--card); color: var(--ink); font: inherit; cursor: pointer; text-align: left; max-width: 100%; }
+.night-run small { font-size: 11px; color: var(--muted); }
+.night-run b { font-size: 13px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 220px; }
+html[data-theme="nier"] .night-run { border-radius: 0; }
+.pg-btn.accent { color: var(--pri); }
+.pg-btn.accent .ic { color: var(--pri); }
+.btn.sm.to-day { flex: none; white-space: nowrap; }

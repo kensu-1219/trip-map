@@ -84,7 +84,13 @@ def handle(route):
         return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(body))
     if 'places.googleapis.com/v1/places:searchText' in url:
         calls['gplaces'] = calls.get('gplaces', 0) + 1
-        return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'places': []}))
+        try: tq = json.loads(route.request.post_data or '{}').get('textQuery', '')
+        except Exception: tq = ''
+        pl = []
+        if '新千歲' in tq or 'New Chitose' in tq:
+            pl = [{'displayName': {'text': '新千歲機場'}, 'formattedAddress': '日本北海道千歲市美美', 'location': {'latitude': 42.7876, 'longitude': 141.6810}, 'primaryType': 'airport'},
+                  {'displayName': {'text': '新千歳空港駅'}, 'formattedAddress': '日本北海道千歲市', 'location': {'latitude': 42.7930, 'longitude': 141.6790}, 'primaryType': 'train_station'}]
+        return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps({'places': pl}))
     if 'wikipedia.org/w/api.php' in url:
         calls['wiki'] = calls.get('wiki', 0) + 1
         from urllib.parse import urlparse, parse_qs
@@ -390,6 +396,48 @@ with sync_playwright() as p:
     page2.evaluate("(()=>{const t=TripApp.trip();const p=t.places.find(p=>p.name.includes('東京都庁'));p.cat='hotel';p.day=1;p.order=99;TripApp.S.ui.dayFilter=0;TripApp.renderAll()})()"); page2.wait_for_timeout(400)
     page2.click('#tabs button[data-tab=plan]'); page2.wait_for_timeout(300)
     check('旅宿站點顯示「到旅宿休息」', '到旅宿休息' in page2.inner_text('#tabBody'))
+    # 連住同一間、回程日到機場、隔天從前一晚旅館出發
+    page2.evaluate("""(()=>{const t=TripApp.trip(),C=TripApp.C;t.days=4;t.startDate='2026-12-20';
+      t.places.forEach(p=>{if(p.day===4){p.day=0;p.locked=false}});
+      t.dayBase={1:C.sanitizePlace({name:'札幌格蘭飯店',lat:43.0628,lng:141.3530,id:'base-1',day:0,cat:'hotel'})};t.base=null;
+      t.arrive=C.sanitizePlace({name:'新千歲機場',lat:42.7748,lng:141.6904,id:'arrive',day:0,cat:'airport'});
+      t.depart=C.sanitizePlace({name:'新千歲機場',lat:42.7748,lng:141.6904,id:'depart',day:0,cat:'airport'});t.departTime='14:30';
+      TripApp.S.ui.dayFilter=0;TripApp.renderAll()})()"""); page2.wait_for_timeout(600)
+    check('沒設定的晚上沿用前一晚住宿', page2.evaluate("[2,3].every(d=>TripApp.C.nightHotel(TripApp.trip(),d).name==='札幌格蘭飯店')"))
+    check('隔天從前一晚旅館出發', page2.evaluate("TripApp.C.dayEnds(TripApp.trip(),2).start.name==='札幌格蘭飯店' && TripApp.C.dayEnds(TripApp.trip(),4).start.name==='札幌格蘭飯店'"))
+    d2 = page2.locator('.day[data-day="2"]').inner_text()
+    check('連住：第 2 天不顯示退房／入住，結尾是回到住宿休息', '退房' not in d2 and '入住' not in d2 and ('回到住宿休息' in d2 or '這天沒有安排' in d2), d2[:80].replace('\n', ' '))
+    d4 = page2.locator('.day[data-day="4"]').inner_text()
+    check('回程日沒排地點也顯示「旅館 → 機場」並倒推出門時間', '札幌格蘭飯店' in d4 and '到機場' in d4 and '14:30 起飛' in d4, d4[:120].replace('\n', ' '))
+    page2.evaluate("localStorage.setItem('tripmap.setup.'+TripApp.trip().id,'1'); TripApp.renderAll()"); page2.wait_for_timeout(300)
+    check('行程設定列出每晚住宿（連住合成一格）', '第 1–3 晚' in page2.inner_text('.nights-row'))
+    # 機場座標校正（Google 回傳航廈位置，略過車站）
+    page2.evaluate("(()=>{const s=TripApp.S.data.settings;s.gkey='AIzaTEST';})()")
+    page2.evaluate("TripApp.trip().depart.spot=false; TripApp.trip().arrive.spot=false")
+    page2.click('[data-act=setAirport][data-k=depart]'); page2.wait_for_timeout(200)
+    page2.fill('#aQ', '新千歲機場'); page2.click('[data-mact=search]'); page2.wait_for_timeout(500)
+    page2.click('[data-mact=ok]'); page2.wait_for_timeout(1500)
+    dp = page2.evaluate("(()=>{const a=TripApp.trip().depart;return [a.name,a.lat,a.lng,a.spot]})()")
+    check('回程機場用航廈位置、不是車站', dp[0] == '新千歲機場' and abs(dp[1] - 42.7876) < 0.002 and dp[3], str(dp))
+    page2.evaluate("(()=>{const t=TripApp.trip();t.depart=TripApp.C.sanitizePlace({name:'新千歳空港駅',lat:42.793,lng:141.679,id:'depart',day:0,cat:'airport'});TripApp.renderAll()})()"); page2.wait_for_timeout(300)
+    check('機場設成車站時會提醒', '看起來是車站' in page2.inner_text('#tabBody'))
+    # 第 N 晚視窗：一次勾多晚
+    page2.locator('.day[data-day="2"] [data-act=dayHotel]').first.click(); page2.wait_for_timeout(200)
+    page2.click('.night-chips [data-mact=n3]')
+    check('今晚視窗可勾住哪幾晚', page2.locator('.night-chips .chip.on').count() == 2, str(page2.locator('.night-chips .chip.on').count()))
+    page2.click('[data-mact=close]')
+    # 未排入的地點：一顆「加到行程」
+    page2.evaluate("(()=>{const t=TripApp.trip();t.places.push(TripApp.C.sanitizePlace({name:'小樽運河',lat:43.1997,lng:140.9947,day:0}));TripApp.S.ui.dayFilter=0;TripApp.renderAll()})()"); page2.wait_for_timeout(300)
+    oid = page2.evaluate("TripApp.trip().places.find(p=>p.name==='小樽運河').id")
+    page2.click(f'.stop[data-id="{oid}"] [data-act=toDay]'); page2.wait_for_selector('.daygrid')
+    check('未排入地點有「加到行程」→ 問加到哪一天', '小樽運河' in page2.inner_text('#modalBody'))
+    page2.click('[data-mact=d2]'); page2.wait_for_timeout(400)
+    check('加到第 2 天', page2.evaluate("TripApp.trip().places.find(p=>p.name==='小樽運河').day") == 2)
+    page2.click(f'.stop[data-id="{oid}"] [data-act=focus]')
+    page2.wait_for_timeout(500)
+    check('地點視窗有「換一天」', page2.locator('.leaflet-popup [data-act=toDay]').count() == 1 and '換一天' in page2.inner_text('.leaflet-popup'))
+    page2.screenshot(path=f'{OUT}/41_popup_today.png')
+    page2.evaluate("(()=>{const s=TripApp.S.data.settings;s.gkey='';TripApp.trip().depart=null;TripApp.trip().arrive=null;TripApp.renderAll()})()")
     page2.context.close()
 
     # 11) 重新整理後資料還在

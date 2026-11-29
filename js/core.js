@@ -661,7 +661,7 @@
       cat: CATS[p.cat] ? p.cat : guessCat(p.name, p.address),
       done: !!p.done, hours: s(p.hours, 60), meal: p.meal === 'lunch' || p.meal === 'dinner' ? p.meal : '',
       hoursWeek: Array.isArray(p.hoursWeek) && p.hoursWeek.length === 7 ? p.hoursWeek.map((x) => s(x, 60)) : null,
-      photo: sanitizePhoto(p.photo), photoTry: Number.isFinite(+p.photoTry) ? +p.photoTry : 0, cost: Number.isFinite(+p.cost) && +p.cost > 0 ? Math.min(1e9, +p.cost) : 0,
+      spot: !!p.spot, photo: sanitizePhoto(p.photo), photoTry: Number.isFinite(+p.photoTry) ? +p.photoTry : 0, cost: Number.isFinite(+p.cost) && +p.cost > 0 ? Math.min(1e9, +p.cost) : 0,
     };
   }
   function sanitizeTrip(t) {
@@ -905,11 +905,26 @@
    * 回傳新的 places 陣列（不修改原物件）。
    */
   /** 第 d 晚住哪：每天自訂的住宿，沒設就用預設住宿 */
-  function nightHotel(trip, d) { return (trip.dayBase && trip.dayBase[d]) || trip.base || null; }
+  /** 第 d 晚住哪：有設定就用；沒設定時，有預設住宿用預設，否則沿用前一晚（連住同一間不用每晚設） */
+  function nightHotel(trip, d) {
+    const db = trip.dayBase || {};
+    if (db[d]) return db[d];
+    // 有設「預設住宿」：個別晚上的設定只管那一晚；沒有預設住宿：沿用前一晚
+    if (trip.base) return trip.base;
+    for (let k = d - 1; k >= 1; k--) if (db[k]) return db[k];
+    return null;
+  }
+  /** 兩個點是不是同一個地方（同一間旅館不同晚的設定是不同物件） */
+  function samePlace(a, b) {
+    if (!a || !b) return false;
+    if (a === b) return true;
+    return haversine(a, b) < 80 && (a.name === b.name || haversine(a, b) < 20);
+  }
   /** 第 d 天從哪出發、回到哪：前一晚的住宿 → 今晚的住宿 */
   function dayEnds(trip, d) {
     const days = Math.max(1, trip.days | 0);
     let end = nightHotel(trip, d);
+    // 第 d 天從「前一晚」的住宿出發
     let start = d > 1 ? nightHotel(trip, d - 1) || end : nightHotel(trip, 1);
     // 去程：第 1 天從抵達機場出發；回程：最後一天結束在出發機場
     if (d === 1 && trip.arrive) start = trip.arrive;
@@ -1077,8 +1092,9 @@
     if (free.length && multiHotel(trip)) {
       // 多城市：先把「起終點相近」的天數合成一組，地點分到最近的一組，組內再平均分天
       const anchors = Array.from({ length: days }, (_, d) => {
-        // 以「當晚住哪」為準：換城市那天，下午就在新城市附近玩
+        // 以「當晚住哪」為準：換城市那天，下午就在新城市附近玩；回程日以前一晚住宿為準
         const e = dayEnds(trip, d + 1);
+        if (d === days - 1 && trip.depart && days > 1) return e.start || e.end;
         const night = nightHotel(trip, d + 1);
         return night || e.end || e.start;
       });
@@ -1415,6 +1431,6 @@
     cleanKey, parseGeoJSON, parseTakeoutCSV, parseKML, newTrip, sanitizeTrip, sanitizePlace, mergePlaces,
     MODES, estimateLeg, suggestMode, gmapsDirUrl, gmapsPlaceUrl, gmapsDayUrl, appleDirUrl, applePlaceUrl, timeline, hm, toMin, centroid, balancedClusters,
     orderStops, planDays, pathLen, dayStops, legKey, parseOsrm, decodePolyline, parseGoogleRoute,
-    b64urlEncode, b64urlDecode, packTrip, unpackTrip, dayColor, PALETTE, CATS, guessCat, catFromGoogleType, parseHours, hoursWarning, THEMES, NEARBY, NEARBY_G, parseGoogleNearby, overpassQuery, parseOverpass, fmtFare, buildICS, CAT_COLOR, BOOK_TYPES, sanitizeBooking, bookingsOn, sanitizeExpense, settle, parseItineraryText, cleanPlaceName, wikiPick, wikiLangs, PHOTO_GEO_CATS, sanitizePhoto, parseOSMHours, parseGoogleWeek, hoursFor, weekSummary, nightHotel, dayEnds, multiHotel, sanitizeFlights, leaveHomeMin, clearDay, removeDay, parseNoteTags, applyNoteTags, placeMeals, dayStartTime, departDeadline, CLEAR_MIN, CHECKIN_MIN,
+    b64urlEncode, b64urlDecode, packTrip, unpackTrip, dayColor, PALETTE, CATS, guessCat, catFromGoogleType, parseHours, hoursWarning, THEMES, NEARBY, NEARBY_G, parseGoogleNearby, overpassQuery, parseOverpass, fmtFare, buildICS, CAT_COLOR, BOOK_TYPES, sanitizeBooking, bookingsOn, sanitizeExpense, settle, parseItineraryText, cleanPlaceName, wikiPick, wikiLangs, PHOTO_GEO_CATS, sanitizePhoto, parseOSMHours, parseGoogleWeek, hoursFor, weekSummary, nightHotel, samePlace, dayEnds, multiHotel, sanitizeFlights, leaveHomeMin, clearDay, removeDay, parseNoteTags, applyNoteTags, placeMeals, dayStartTime, departDeadline, CLEAR_MIN, CHECKIN_MIN,
   };
 });

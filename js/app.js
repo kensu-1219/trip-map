@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.19.0';
+  const VERSION = '1.20.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -350,6 +350,7 @@
       placeA(p, 'pg-btn', I('nav') + '<span>導航</span>') +
       '<button class="pg-btn" data-act="nearbyFrom" data-id="' + p.id + '">' + I('search') + '<span>附近</span></button>' +
 
+      (isBase ? '' : '<button class="pg-btn' + (p.day ? '' : ' accent') + '" data-act="toDay" data-id="' + p.id + '">' + I(p.day ? 'swap' : 'add') + '<span>' + (p.day ? '換一天' : '加到行程') + '</span></button>') +
       (isBase ? '' : '<button class="pg-btn" data-act="edit" data-id="' + p.id + '">' + I('edit') + '<span>編輯</span></button>') +
       '</div></div>';
   }
@@ -363,7 +364,7 @@
       askText('新增地點', '名稱', '地圖上的點', (name) => { addPlaces([{ name, ...pt }]); });
     } else if (/^air:/.test(pick)) {
       const k = pick.slice(4);
-      askText(k === 'arrive' ? '抵達機場' : '回程機場', '名稱', '機場', (name) => { setAirport(trip(), k, { name, ...pt }); save(); renderAll(); });
+      askText(k === 'arrive' ? '抵達機場' : '回程機場', '名稱', '機場', (name) => { setAirport(trip(), k, { name, ...pt }, true); save(); renderAll(); });
     } else if (/^base/.test(pick)) {
       const d = +(pick.split(':')[1] || 0);
       askText(d ? 'Day ' + d + ' 晚上的住宿' : '設定住宿', '住宿名稱', '飯店', (name) => { setHotel(trip(), d, { name, ...pt }); save(); renderAll(); });
@@ -394,7 +395,8 @@
     const stops = C.dayStops(t, d);
     const e = C.dayEnds(t, d);
     // 只有一端（例如只設了機場、沒設住宿）也要把那一端接上
-    const seq = stops.length ? (e.start ? [e.start] : []).concat(stops, e.end ? [e.end] : []) : stops;
+    // 沒排地點的日子：只要起點、終點不同（例如回程日：旅館 → 機場）也要算那一段
+    const seq = stops.length ? (e.start ? [e.start] : []).concat(stops, e.end ? [e.end] : []) : e.start && e.end && !C.samePlace(e.start, e.end) ? [e.start, e.end] : [];
     const out = [];
     for (let i = 0; i < seq.length - 1; i++) out.push([seq[i], seq[i + 1]]);
     return out;
@@ -476,7 +478,7 @@
       '<label class="field">每天 <input type="time" id="dayStart" value="' + esc(t.dayStart || '09:00') + '" step="900"> 出門</label>' +
       '</div>' + installBanner() +
       '<div class="row gap base-row">' + I('hotel') + ' <span class="grow">' + (t.base ? '<b>' + esc(t.base.name) + '</b> <span class="muted">' + (C.multiHotel(t) ? '預設住宿（部分天數另有設定）' : '每天從這裡出發、回來') + '</span>' : (C.multiHotel(t) ? '<span class="muted">各晚住宿已分別設定（每天最後一列的「今晚」可改）；這裡可再設一個預設住宿</span>' : '<span class="muted">未設定住宿（設定後每天會從住宿出發）</span>')) + '</span><button class="btn sm" data-act="setBase">' + (t.base ? '更換' : '設定') + '</button></div>' +
-      airportRow(t, 'arrive') + airportRow(t, 'depart') +
+      nightsRow(t) + airportRow(t, 'arrive') + airportRow(t, 'depart') +
       '<div class="row gap"><button class="btn sm grow" data-act="ticket">' + catIc('airport') + ' 用機票自動填（PDF／登機證）</button><button class="btn sm" data-act="setHome">' + I('house') + (settings().home ? ' 住家：' + esc(settings().home.name.slice(0, 10)) : ' 設定住家') + '</button></div>' +
       '<div class="row gap"><button class="btn primary grow" data-act="autoplan"' + (t.places.length ? '' : ' disabled') + '>' + I('auto') + ' 自動排行程 <span style="opacity:.7;font-weight:400">· 依遠近分 ' + t.days + ' 天</span></button>' +
       (t.prevPlan ? '<button class="btn" data-act="restorePlan" title="回到按「自動排行程」之前的分天與順序">' + I('undo') + ' 復原排程</button>' : '') + '</div>';
@@ -522,8 +524,9 @@
     const ends = C.dayEnds(t, d), hasS = !!ends.start, hasE = !!ends.end;
     const st = C.dayStartTime(t, d);
     const tl = C.timeline(st, infos.map((x) => x.res.duration), stops.map(stayOf), hasS, hasE);
-    const late = d === t.days && C.departDeadline(t) != null && hasE && tl.end > C.departDeadline(t);
-    const seq = stops.length ? (hasS ? [ends.start] : []).concat(stops, hasE ? [ends.end] : []) : stops;
+    const late = d === t.days && C.departDeadline(t) != null && hasE && stops.length > 0 && tl.end > C.departDeadline(t);
+    const transfer = !stops.length && legs.length === 1; // 沒排地點，只有「住宿 → 機場」這種移動
+    const seq = stops.length ? (hasS ? [ends.start] : []).concat(stops, hasE ? [ends.end] : []) : transfer ? [ends.start, ends.end] : [];
     const mainMode = mostCommonMode(infos);
     const onlyThis = S.ui.dayFilter === d;
     let h = '<div class="day" data-day="' + d + '"><div class="day-h" style="--c:' + dc(d) + '"><button class="day-pick" data-act="filter" data-d="' + (onlyThis ? 0 : d) + '" title="' + (onlyThis ? '回到全部天數' : '只看這天，地圖放大到這天的路線') + '"><b>' + dayLabel(d) + '</b>' + (t.startDate ? '<span class="day-date">' + dayDateShort(t, d) + '</span>' : '') + '</button>' +
@@ -535,17 +538,29 @@
       '</span>' + dayBookings(t, d) + '</div>';
     const fOut = d === 1 ? flightOutRows(t) : '', fRet = d === t.days ? flightRetRows(t) : '';
     h += fOut;
-    const addBtn = '<button class="linkbtn add-day" data-act="addToDay" data-d="' + d + '">' + I('plus') + ' 加地點到這天</button>';
-    if (!stops.length) return h + '<div class="empty sm">這天沒有安排</div>' + addBtn + fRet + '</div>';
-    let li = 0;
+    const addBtn = '<button class="linkbtn add-day" data-act="addToDay" data-d="' + d + '">' + I('add') + ' 加地點到這天</button>';
     const isAir = (x) => x && x.cat === 'airport' && (x === t.arrive || x === t.depart);
-    if (hasS) h += baseRow(ends.start, C.hm(C.toMin(st)) + (isAir(ends.start) ? ' 出關' : ' 出發'), isAir(ends.start) ? (t.arriveTime ? t.arriveTime + ' 落地' : '抵達') : d > 1 && ends.end && ends.start !== ends.end ? '退房' : '') + legRow(t, infos[li++]);
+    const same = C.samePlace(ends.start, ends.end);
+    const startRow = (tm) => baseRow(ends.start, C.hm(tm != null ? tm : C.toMin(st)) + (isAir(ends.start) ? ' 出關' : ' 出發'), isAir(ends.start) ? (t.arriveTime ? t.arriveTime + ' 落地' : '抵達') : d > 1 && ends.end && !same ? '退房' : '');
+    const endRow = (tm) => isAir(ends.end) ? baseRow(ends.end, C.hm(tm) + ' 到機場', t.departTime ? t.departTime + ' 起飛' : '回程')
+      : baseRow(ends.end, C.hm(tm) + (d > 1 && same ? ' 回到住宿休息' : ' 入住休息'), '', d);
+    if (!stops.length) {
+      // 空的一天也顯示從哪出發、晚上住哪（可以按「今晚」設定），回程日顯示到機場那段
+      if (transfer) {
+        // 只有「住宿 → 機場」：有起飛時間就倒推幾點要出門（起飛前 2 小時到機場）
+        const dur = Math.round(infos[0].res.duration / 60), dl = isAir(ends.end) ? C.departDeadline(t) : null;
+        const leave = Math.max(0, dl != null ? dl - dur - 15 : C.toMin(st));
+        return h + startRow(leave) + legRow(t, infos[0]) + endRow(leave + dur) + addBtn + fRet + '</div>';
+      }
+      return h + '<div class="empty sm">這天沒有安排</div>' + (hasE && !isAir(ends.end) ? baseRow(ends.end, '', '今晚住宿', d) : '') + addBtn + fRet + '</div>';
+    }
+    let li = 0;
+    if (hasS) h += startRow() + legRow(t, infos[li++]);
     stops.forEach((p, i) => {
       h += stopRow(t, p, false, i, stops.length, tl.stops[i]);
       if (i < stops.length - 1 || hasE) h += legRow(t, infos[li++]);
     });
-    if (hasE) h += isAir(ends.end) ? baseRow(ends.end, C.hm(tl.end) + ' 到機場', t.departTime ? t.departTime + ' 起飛' : '回程')
-      : baseRow(ends.end, C.hm(tl.end) + (ends.start && ends.start !== ends.end ? ' 入住休息' : ' 回到住宿休息'), '', d);
+    if (hasE) h += endRow(tl.end);
     return h + addBtn + fRet + '</div>';
   }
   /* ---------- 機票：出門、報到、航班 ---------- */
@@ -757,7 +772,8 @@
       (warn ? '<br><span class="warnline">' + I('warn') + ' ' + esc(warn) + '</span>' : '') + '</span>' +
       (reorder ? '<button class="icon-btn sm updown" data-act="up" data-id="' + p.id + '"' + (i === 0 ? ' disabled' : '') + ' title="往前">' + I('up') + '</button>' +
         '<button class="icon-btn sm updown" data-act="down" data-id="' + p.id + '"' + (i === n - 1 ? ' disabled' : '') + ' title="往後">' + I('down') + '</button>' : '') +
-      (reorder || unassigned ? '<select class="daysel" data-act="moveDay" data-id="' + p.id + '" title="移到哪一天"><option value="0"' + (p.day ? '' : ' selected') + '>未排</option>' +
+      (unassigned ? '<button class="btn sm primary to-day" data-act="toDay" data-id="' + p.id + '">' + I('add') + ' 加到行程</button>' : '') +
+      (reorder ? '<select class="daysel" data-act="moveDay" data-id="' + p.id + '" title="移到哪一天"><option value="0"' + (p.day ? '' : ' selected') + '>未排</option>' +
         range(t.days).map((d) => '<option value="' + d + '"' + (p.day === d ? ' selected' : '') + '>D' + d + '</option>').join('') + '</select>' : '') +
       '<button class="icon-btn sm" data-act="edit" data-id="' + p.id + '" title="編輯">' + I('edit') + '</button></div>';
   }
@@ -883,6 +899,7 @@
       thumb(p) +
       '<span class="grow"><a href="#" data-act="focus" data-id="' + p.id + '">' + esc(p.name) + '</a><br><span class="muted">' + C.CATS[p.cat].label + (p.hours ? ' · ' + esc(p.hours) : '') + (p.note || p.address ? ' · ' + esc((p.note || p.address || '').slice(0, 50)) : '') + '</span></span>' +
       placeA(p, 'icon-btn sm', I('ext'), '在地圖 App 開啟') +
+      (p.day ? '' : '<button class="btn sm primary to-day" data-act="toDay" data-id="' + p.id + '" title="加到行程">' + I('add') + ' 行程</button>') +
       '<button class="icon-btn sm" data-act="edit" data-id="' + p.id + '">' + I('edit') + '</button></div>').join('');
     if (list.length > shown.length) h += '<div class="muted center">還有 ' + (list.length - shown.length) + ' 個，請用上方篩選</div>';
     h += '<button class="btn danger block" data-act="clearPlaces">' + I('trash') + ' 刪除全部地點</button>';
@@ -1505,7 +1522,7 @@
   }
 
   /** 一鍵加入之後：問要排進哪一天 */
-  function askDayFor(list, existed) {
+  function askDayFor(list, existed, title) {
     const t = trip();
     const nm = list.length === 1 ? '「' + esc(list[0].name) + '」' : list.length + ' 個地點';
     const acts = {
@@ -1521,7 +1538,7 @@
         toast('已加到第 ' + d + ' 天最後', 5000, undoAct); doneHint();
       };
     });
-    openModal('<h3>' + nm + (existed ? '已經在清單裡' : '已加入') + '</h3><p class="muted small">要排進哪一天？會放在那天最後，之後可拖曳調整。</p>' +
+    openModal('<h3>' + (title || nm + (existed ? '已經在清單裡' : '已加入')) + '</h3><p class="muted small">要排進哪一天？會放在那天最後，之後可拖曳調整。</p>' +
       '<div class="daygrid">' + range(t.days).map((d) => '<button class="btn" data-mact="d' + d + '" style="--c:' + dc(d) + '"><b>第 ' + d + ' 天</b>' + (t.startDate ? '<small>' + dayDateShort(t, d) + '</small>' : '') + '<small>' + C.dayStops(t, d).length + ' 站</small></button>').join('') + '</div>' +
       '<div class="row gap end"><button class="btn ghost" data-mact="later">先不排</button></div>', acts);
   }
@@ -1731,13 +1748,59 @@
     if (d) { t.dayBase = t.dayBase || {}; t.dayBase[d] = C.sanitizePlace({ ...src, id: 'base-' + d, day: 0, cat: 'hotel' }); }
     else t.base = C.sanitizePlace({ ...src, id: 'base', day: 0, cat: 'hotel' });
   }
+  /** 每晚住哪一覽：連住同一間合成一格（第 1–3 晚 ○○），點了可改 */
+  function nightsRow(t) {
+    const nights = Math.max(1, t.days - (t.depart ? 1 : 0));
+    if (!t.base && !C.multiHotel(t)) return '';
+    const runs = [];
+    for (let n = 1; n <= nights; n++) {
+      const h = C.nightHotel(t, n);
+      const last = runs[runs.length - 1];
+      if (last && C.samePlace(last.h, h)) last.b = n; else runs.push({ a: n, b: n, h });
+    }
+    return '<div class="nights-row">' + runs.map((r) => '<button class="night-run" data-act="dayHotel" data-d="' + r.a + '" style="--c:' + dc(r.a) + '"><small>第 ' + r.a + (r.b > r.a ? '–' + r.b : '') + ' 晚</small><b>' + (r.h ? esc(r.h.name) : '未設定') + '</b></button>').join('') + '</div>';
+  }
   function airportRow(t, k) {
     const a = t[k], tm = t[k + 'Time'];
     const lab = k === 'arrive' ? '去程抵達' : '回程出發';
-    return '<div class="row gap base-row">' + catIc('airport') + ' <span class="grow">' + (a ? '<b>' + esc(a.name) + '</b> <span class="muted">' + lab + (tm ? ' ' + tm + (k === 'arrive' ? ' 落地' : ' 起飛') : '') + '</span>' : '<span class="muted">' + lab + '機場：未設定（' + (k === 'arrive' ? '第 1 天從機場出發' : '最後一天結束在機場') + '）</span>') + '</span><button class="btn sm" data-act="setAirport" data-k="' + k + '">' + (a ? '更換' : '設定') + '</button></div>';
+    const warn = a && looksStation(a.name) ? ' <b class="warn">這看起來是車站不是機場，請按「更換」重新搜尋機場</b>' : '';
+    return '<div class="row gap base-row">' + catIc('airport') + ' <span class="grow">' + (a ? '<b>' + esc(a.name) + '</b>' + warn + ' <span class="muted">' + lab + (tm ? ' ' + tm + (k === 'arrive' ? ' 落地' : ' 起飛') : '') + '</span>' : '<span class="muted">' + lab + '機場：未設定（' + (k === 'arrive' ? '第 1 天從機場出發' : '最後一天結束在機場') + '）</span>') + '</span><button class="btn sm" data-act="setAirport" data-k="' + k + '">' + (a ? '更換' : '設定') + '</button></div>';
   }
-  function setAirport(t, k, src) {
-    t[k] = C.sanitizePlace({ ...src, id: k, day: 0, cat: 'airport' });
+  /** exact：使用者在地圖上點的、或 Google 給的機場本身 → 位置已經準，不再校正 */
+  function setAirport(t, k, src, exact) {
+    const precise = exact || (src && src.source === 'google' && !looksStation(src.name) && /airport/.test(src.cat || '') );
+    t[k] = C.sanitizePlace({ ...src, id: k, day: 0, cat: 'airport', spot: !!precise });
+    if (!precise) setTimeout(() => fixAirportSpots(t), 50);
+  }
+  const looksStation = (n) => /(駅|車站|站|Station)\s*$/i.test(String(n || '').trim()) || (/駅|車站|Station/i.test(n || '') && !/機場|空港|Airport|航廈|ターミナル/i.test(n || ''));
+  const AIR_RE = /機場|机场|空港|Airport|航廈|ターミナル|Terminal/i;
+  /**
+   * 機場座標校正：機票資料庫（OurAirports）給的是跑道中間的「機場參考點」，
+   * 路線會被接到附近別的車站或路口，時間和地址都不對。用 Google（沒金鑰用 OpenStreetMap）
+   * 找航廈的位置換掉，每個機場只查一次。
+   */
+  const airFixing = new Set();
+  async function fixAirportSpots(t) {
+    for (const k of ['arrive', 'depart']) {
+      const a = t[k];
+      if (!a || a.spot || looksStation(a.name) || airFixing.has(t.id + k)) continue;
+      airFixing.add(t.id + k);
+      try {
+        const qs = settings().gkey ? [a.name] : [a.name + ' terminal', a.name];
+        let best = null;
+        for (const q of qs) {
+          const list = await SV.geocode(q, { settings: settings(), near: a, silent: true }).catch(() => []);
+          best = list.filter((r) => C.haversine(r, a) < 12000 && AIR_RE.test(r.name + ' ' + (r.address || '')) && !looksStation(r.name))
+            .sort((x, y) => (/terminal|航廈|ターミナル/i.test(y.name) ? 1 : 0) - (/terminal|航廈|ターミナル/i.test(x.name) ? 1 : 0))[0];
+          if (best) break;
+        }
+        const cur = t[k];
+        if (!cur || cur.name !== a.name) continue;
+        if (best) { cur.lat = best.lat; cur.lng = best.lng; if (best.address && !cur.address) cur.address = best.address; }
+        cur.spot = true; // 查過就不再查（找不到也是）
+        save({ silent: true }); renderAll();
+      } finally { airFixing.delete(t.id + k); }
+    }
   }
   /** 去程抵達／回程出發機場與班機時間 */
   function setAirportModal(k) {
@@ -1784,28 +1847,45 @@
     const t = trip();
     const cur = d ? (t.dayBase || {})[d] : t.base;
     const known = hotels(t);
-    openModal('<h3>' + (d ? 'Day ' + d + ' 晚上住哪' : '設定住宿') + '</h3><p class="muted">' +
-      (d ? '換城市時設定。Day ' + d + ' 會從前一晚的住宿出發、結束在這裡；Day ' + (d + 1) + ' 從這裡出發。' : '預設每天從這裡出發、回到這裡。換城市的話，可以在每天的最後一列按「今晚」個別設定。') + '</p>' +
+    const nights = Math.max(1, t.days - (t.depart ? 1 : 0));
+    const nowH = d ? C.nightHotel(t, d) : null;
+    // 連住：預設勾「這晚」以及後面目前住同一間的晚上
+    const pre = new Set(d ? [d] : []);
+    // 後面「明確設成同一間」的晚上一起勾（沒設的晚上本來就會沿用，不用勾）
+    const db = t.dayBase || {};
+    if (d && db[d]) for (let n = d + 1; n <= nights && db[n] && C.samePlace(db[n], db[d]); n++) pre.add(n);
+    const nightChips = d ? '<label class="lbl">住哪幾晚（連住同一間就多勾幾晚' + (t.base ? '；沒勾的晚上住預設住宿）' : '；沒勾的晚上會沿用前一晚）') + '</label><div class="night-chips">' +
+      range(nights).map((n) => '<button class="chip' + (pre.has(n) ? ' on' : '') + '" data-mact="n' + n + '" style="--c:' + dc(n) + '">第 ' + n + ' 晚</button>').join('') + '</div>' : '';
+    const acts0 = {};
+    range(nights).forEach((n) => { acts0['n' + n] = () => { const b = document.querySelector('[data-mact="n' + n + '"]'); if (b) b.classList.toggle('on'); }; });
+    const picked = () => d ? [...document.querySelectorAll('.night-chips .chip.on')].map((b) => +b.dataset.mact.slice(1)) : [0];
+    openModal('<h3>' + (d ? '第 ' + d + ' 晚住哪' : '設定住宿') + '</h3><p class="muted">' +
+      (d ? '第 ' + d + ' 天結束在這裡，第 ' + (d + 1) + ' 天從這裡出發。' + (nowH ? '目前：<b>' + esc(nowH.name) + '</b>' : '') : '預設每天從這裡出發、回到這裡。換城市的話，可以在每天的最後一列按「今晚」個別設定。') + '</p>' + nightChips +
       (known.length ? '<label class="lbl">已設定過的住宿</label><select id="hSel"><option value="">— 選擇 —</option>' + known.map((h, i) => '<option value="' + i + '">' + esc(h.name) + '</option>').join('') + '</select>' : '') +
       (t.places.length ? '<label class="lbl">或從地點清單選（會從清單移到住宿）</label><select id="bSel"><option value="">— 選擇 —</option>' + t.places.map((p) => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</select>' : '') +
       '<div class="row gap wrap" style="margin-top:12px"><button class="btn primary" data-mact="ok">使用</button>' +
       '<button class="btn" data-mact="pick">' + I('map') + ' 在地圖上點</button>' +
-      (cur ? '<button class="btn danger" data-mact="clear">' + (d ? '改回預設住宿' : '不設住宿') + '</button>' : '') + '<button class="btn" data-mact="close">取消</button></div>' +
-      '<p class="muted small">住宿還沒在清單裡？先到「新增」搜尋或貼上飯店的 Google Maps 連結。</p>', {
+      (cur ? '<button class="btn danger" data-mact="clear">' + (d ? (t.base ? '取消這晚的設定（改回預設住宿）' : '取消這晚的設定（沿用前一晚）') : '不設住宿') + '</button>' : '') + '<button class="btn" data-mact="close">取消</button></div>' +
+      '<p class="muted small">住宿還沒在清單裡？先到「新增」搜尋或貼上飯店的 Google Maps 連結。</p>', Object.assign(acts0, {
       ok: () => {
         const hi = $('#hSel') ? $('#hSel').value : '';
         const id = $('#bSel') ? $('#bSel').value : '';
-        if (hi !== '') { setHotel(t, d, known[+hi]); }
-        else if (id) {
-          const p = t.places.find((x) => x.id === id);
-          setHotel(t, d, p);
-          t.places = t.places.filter((x) => x !== p);
-        } else return;
-        closeModal(); save(); renderAll(); toast(d ? 'Day ' + d + ' 晚上住宿已設定，可以重新「自動排行程」讓地點依城市分配' : '已設定住宿', 6000);
+        const ns = picked();
+        let src = null;
+        if (hi !== '') src = known[+hi];
+        else if (id) src = t.places.find((x) => x.id === id);
+        else if (d && nowH && ns.length) src = nowH; // 只改勾選的晚上：沿用目前這間
+        if (!src) { toast('先選一間住宿'); return; }
+        if (d && !ns.length) { toast('至少勾一晚'); return; }
+        snapshot();
+        if (id && hi === '') t.places = t.places.filter((x) => x !== src);
+        ns.forEach((n) => setHotel(t, n, src));
+        closeModal(); save(); renderAll();
+        toast(d ? '第 ' + ns.join('、') + ' 晚住「' + src.name + '」，可以重新「自動排行程」讓地點依城市分配' : '已設定住宿', 6000, undoAct);
       },
       pick: () => { closeModal(); setPick(d ? 'base:' + d : 'base'); },
       clear: () => { if (d) delete t.dayBase[d]; else t.base = null; closeModal(); save(); renderAll(); },
-    });
+    }));
   }
 
   /* ---------- 分享 / 匯出 ---------- */
@@ -2220,7 +2300,7 @@
     bindListSync();
     $('#tripSelect').addEventListener('change', (e) => {
       if (e.target.value === '__new') { renderTripSelect(); askText('新旅程', '旅程名稱', '', (name) => { const n = C.newTrip(name || '新旅程'); S.data.trips.push(n); S.data.current = n.id; save(); renderAll(true); }); return; }
-      S.data.current = e.target.value; S.ui.dayFilter = todayIndex(trip()) || 0; S.ui.measure = { a: '', b: '' }; S.ui.catFilter = ''; save({ silent: true }); renderAll(true);
+      S.data.current = e.target.value; S.ui.dayFilter = todayIndex(trip()) || 0; S.ui.measure = { a: '', b: '' }; S.ui.catFilter = ''; save({ silent: true }); renderAll(true); fixAirportSpots(trip());
     });
     $('#btnSettings').addEventListener('click', settingsModal);
     $('#btnShare').addEventListener('click', shareModal);
@@ -2294,6 +2374,12 @@
         case 'focus': { const p = findPoint(t, id); if (p) { if (window.innerWidth < 900) setSheet('peek'); setTimeout(() => { map.setView([p.lat, p.lng], Math.max(map.getZoom(), 15)); markerLayer.eachLayer((m) => { if (m.options.title === p.name) m.openPopup(); }); }, 280); } break; }
         case 'mode': t.legModes[el.dataset.key] = el.dataset.mode; save(); renderPanel(true); renderMap(false); break;
         case 'legEdit': legEditModal(el.dataset.key); break;
+        case 'toDay': {
+          const p = t.places.find((x) => x.id === el.dataset.id); if (!p) break;
+          if (map) map.closePopup();
+          askDayFor([p], false, p.day ? '「' + esc(p.name) + '」改到哪一天' : '把「' + esc(p.name) + '」加到哪一天');
+          break;
+        }
         case 'pasteAdd': pasteAdd(); break;
         case 'bmHint': e.preventDefault(); toast('請按住這顆拖到瀏覽器的書籤列', 4000); break;
         case 'addToDay': S.ui.addDay = +el.dataset.d; S.ui.results = null; S.ui.addMsg = ''; switchTab('add'); setTimeout(() => { const ai = $('#addInput'); if (ai) ai.focus(); }, 60); break;
@@ -2441,6 +2527,7 @@
     renderAll(true);
     handleIncoming();
     startSync();
+    setTimeout(() => fixAirportSpots(trip()), 1500);
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
         // 從背景叫回來時檢查有沒有新版
