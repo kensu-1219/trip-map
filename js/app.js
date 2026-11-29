@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.22.0';
+  const VERSION = '1.23.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -538,7 +538,8 @@
       '</span>' + dayBookings(t, d) + '</div>';
     const fOut = d === 1 ? flightOutRows(t) : '', fRet = d === t.days ? flightRetRows(t) : '';
     h += fOut;
-    const addBtn = '<button class="linkbtn add-day" data-act="addToDay" data-d="' + d + '">' + I('add') + ' 加地點到這天</button>';
+    const addBtn = '<div class="add-day-row"><button class="linkbtn add-day" data-act="pickForDay" data-d="' + d + '">' + I('list') + ' 從清單勾選這天要去的地點</button>' +
+      '<button class="linkbtn add-day" data-act="addToDay" data-d="' + d + '">' + I('add') + ' 搜尋新地點</button></div>';
     const isAir = (x) => x && x.cat === 'airport' && (x === t.arrive || x === t.depart);
     const same = C.samePlace(ends.start, ends.end);
     const startRow = (tm) => baseRow(ends.start, C.hm(tm != null ? tm : C.toMin(st)) + (isAir(ends.start) ? ' 出關' : ' 出發'), isAir(ends.start) ? (t.arriveTime ? t.arriveTime + ' 落地' : '抵達') : d > 1 && ends.end && !same ? '退房' : '');
@@ -760,10 +761,11 @@
   const stayOf = (p) => (isHotel(p) ? 0 : p.stay || 0);
   function stopRow(t, p, unassigned, i, n, tm) {
     const reorder = S.ui.reorder && !unassigned;
+    const drag = !unassigned; // 隨時都能按住左邊的把手拖曳排序
     const hrs = C.hoursFor(p, dayISO(t, p.day));
     const warn = tm && hrs ? C.hoursWarning(hrs, tm.arrive, tm.depart) : null;
-    return '<div class="stop' + (reorder ? ' can-drag' : '') + '" data-id="' + p.id + '">' +
-      (reorder ? '<span class="grip" title="按住拖曳排序">' + I('grip') + '</span>' : '') +
+    return '<div class="stop' + (drag ? ' can-drag' : '') + '" data-id="' + p.id + '">' +
+      (drag ? '<span class="grip" title="按住上下拖曳，調整前後順序">' + I('grip') + '</span>' : '') +
       '<span class="num" style="--c:' + dc(unassigned ? 0 : p.day) + '"><span>' + (unassigned ? '·' : p.order + 1) + '</span></span>' +
       thumb(p) +
       '<span class="grow"><a href="#" data-act="focus" data-id="' + p.id + '">' + esc(p.name) + '</a>' + (p.meal ? ' <span class="mealtag">' + (p.meal === 'lunch' ? '午餐' : '晚餐') + '</span>' : '') + (p.locked ? ' <span title="已鎖定在這天" class="muted">' + I('lock') + '</span>' : '') +
@@ -899,7 +901,8 @@
       thumb(p) +
       '<span class="grow"><a href="#" data-act="focus" data-id="' + p.id + '">' + esc(p.name) + '</a><br><span class="muted">' + C.CATS[p.cat].label + (p.hours ? ' · ' + esc(p.hours) : '') + (p.note || p.address ? ' · ' + esc((p.note || p.address || '').slice(0, 50)) : '') + '</span></span>' +
       placeA(p, 'icon-btn sm', I('ext'), '在地圖 App 開啟') +
-      (p.day ? '' : '<button class="btn sm primary to-day" data-act="toDay" data-id="' + p.id + '" title="加到行程">' + I('add') + ' 行程</button>') +
+      (p.day ? '<button class="btn sm day-chip" data-act="toDay" data-id="' + p.id + '" style="--c:' + dc(p.day) + '" title="改到別天">第 ' + p.day + ' 天</button>'
+        : '<button class="btn sm primary to-day" data-act="toDay" data-id="' + p.id + '" title="加到哪天行程">' + I('add') + ' 加到行程</button>') +
       '<button class="icon-btn sm" data-act="edit" data-id="' + p.id + '">' + I('edit') + '</button></div>').join('');
     if (list.length > shown.length) h += '<div class="muted center">還有 ' + (list.length - shown.length) + ' 個，請用上方篩選</div>';
     h += '<button class="btn danger block" data-act="clearPlaces">' + I('trash') + ' 刪除全部地點</button>';
@@ -1519,6 +1522,47 @@
     }
     if (r.added.length && (!opts || opts.fit !== false)) fitTo(r.added.length === 1 ? r.added : t.places);
     return r;
+  }
+
+  /** 第 d 天：從所有地點勾選要去哪些（勾掉的移回未排入），順序之後用拖曳調 */
+  function pickForDayModal(d) {
+    const t = trip();
+    const pool = t.places.filter((p) => !C.isLodging(p) || p.day === d);
+    const groups = [
+      ['這天已排', pool.filter((p) => p.day === d).sort((a, b) => a.order - b.order)],
+      ['未排入', pool.filter((p) => !p.day || p.day > t.days)],
+      ['其他天（勾了會移到這天）', pool.filter((p) => p.day && p.day !== d && p.day <= t.days).sort((a, b) => a.day - b.day || a.order - b.order)],
+    ];
+    const row = (p) => '<label class="pick-row" data-name="' + esc(p.name.toLowerCase()) + '"><input type="checkbox" value="' + p.id + '"' + (p.day === d ? ' checked' : '') + '>' +
+      '<span class="pick-ic">' + catIc(p.cat) + '</span><span class="grow"><b>' + esc(p.name) + '</b>' + (p.note ? '<br><small class="muted">' + esc(p.note.slice(0, 40)) + '</small>' : '') + '</span>' +
+      (p.day && p.day !== d ? '<span class="day-tag" style="--c:' + dc(p.day) + '">第 ' + p.day + ' 天</span>' : '') + '</label>';
+    const count = () => { const n = document.querySelectorAll('.pick-list input:checked').length; const b = $('#pickCount'); if (b) b.textContent = n; };
+    openModal('<h3>第 ' + d + ' 天要去哪些地方</h3><p class="muted small">勾選後按「確定」。原本排好的順序會保留，新勾的排在後面，之後在行程裡按住 ⠿ 拖曳調整。</p>' +
+      '<input id="pickQ" type="search" placeholder="篩選地點…" autocomplete="off">' +
+      '<div class="pick-list">' + groups.filter((g) => g[1].length).map((g) => '<div class="pick-h">' + g[0] + '（' + g[1].length + '）</div>' + g[1].map(row).join('')).join('') + '</div>' +
+      '<div class="row gap end"><span class="muted grow">已勾 <b id="pickCount">0</b> 個</span><button class="btn primary" data-mact="ok">確定</button><button class="btn" data-mact="close">取消</button></div>', {
+      ok: () => {
+        const on = new Set([...document.querySelectorAll('.pick-list input:checked')].map((x) => x.value));
+        snapshot();
+        let n = 0;
+        // 先排原本就在這天且還勾著的（保留順序），再接新勾的
+        const keep = C.dayStops(t, d).filter((p) => on.has(p.id));
+        keep.forEach((p) => { p.order = n++; });
+        t.places.forEach((p) => {
+          if (p.day === d && !on.has(p.id)) { p.day = 0; p.locked = false; p.order = 0; }
+          else if (on.has(p.id) && p.day !== d) { p.day = d; p.order = n++; p.locked = true; }
+        });
+        for (let k = 1; k <= t.days; k++) C.dayStops(t, k).forEach((x, i) => { x.order = i; });
+        closeModal(); save(); renderAll();
+        toast('第 ' + d + ' 天排了 ' + on.size + ' 個地點，按住 ⠿ 可以拖曳調整順序', 5000, undoAct);
+      },
+    });
+    count();
+    $('.pick-list').addEventListener('change', count);
+    $('#pickQ').addEventListener('input', (e) => {
+      const q = e.target.value.trim().toLowerCase();
+      document.querySelectorAll('.pick-row').forEach((r) => { r.hidden = q && !r.dataset.name.includes(q); });
+    });
   }
 
   /** 一鍵加入之後：問要排進哪一天 */
@@ -2425,6 +2469,7 @@
         }
         case 'pasteAdd': pasteAdd(); break;
         case 'bmHint': e.preventDefault(); toast('請按住這顆拖到瀏覽器的書籤列', 4000); break;
+        case 'pickForDay': pickForDayModal(+el.dataset.d); break;
         case 'addToDay': S.ui.addDay = +el.dataset.d; S.ui.results = null; S.ui.addMsg = ''; switchTab('add'); setTimeout(() => { const ai = $('#addInput'); if (ai) ai.focus(); }, 60); break;
         case 'addDayCancel': S.ui.addDay = 0; renderPanel(true); break;
         case 'measureOpen': switchTab('measure'); break;

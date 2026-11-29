@@ -834,3 +834,14 @@ html[data-theme="nier"] .night-run { border-radius: 0; }
 .pg-btn.accent .ic { color: var(--pri); }
 .btn.sm.to-day { flex: none; white-space: nowrap; }
 .apt-res { max-height: 40vh; overflow-y: auto; margin-top: 6px; }
+.add-day-row { display: flex; flex-wrap: wrap; gap: 4px 16px; margin: 6px 0 2px 38px; }
+.add-day-row .add-day { margin: 0; }
+.pick-list { max-height: 52vh; overflow-y: auto; margin: 8px 0 10px; border: 1px solid var(--hair); border-radius: 12px; }
+.pick-h { position: sticky; top: 0; z-index: 1; padding: 6px 12px; font-size: 12px; font-weight: 700; color: var(--muted); background: var(--card); border-bottom: 1px solid var(--hair); }
+.pick-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--hair); cursor: pointer; }
+.pick-row input { width: 20px; height: 20px; flex: none; accent-color: var(--pri); }
+.pick-row b { font-size: 14px; font-weight: 600; }
+.pick-ic .ic { width: 18px; height: 18px; color: var(--ink-soft); }
+.day-tag, .btn.day-chip { flex: none; padding: 2px 9px; border-radius: 999px; border: 1.5px solid var(--c); color: var(--c); background: transparent; font-size: 12px; font-weight: 700; white-space: nowrap; }
+.btn.day-chip { height: 28px; }
+html[data-theme="nier"] .pick-list, html[data-theme="nier"] .day-tag, html[data-theme="nier"] .btn.day-chip { border-radius: 0; }
