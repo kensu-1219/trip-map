@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.21.0';
+  const VERSION = '1.22.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1783,6 +1783,22 @@
   const airFixing = new Set();
   async function fixAirportSpots(t) {
     for (const k of ['arrive', 'depart']) {
+      // 舊資料只寫了城市或車站（例如「Sapporo」）：從機場清單找附近同名城市的機場換掉
+      const b0 = t[k];
+      if (b0 && (looksStation(b0.name) || !AIR_RE.test(b0.name))) {
+        try {
+          await loadAirportDB();
+          const q = b0.name.replace(/駅|車站|站|Station/gi, '').trim();
+          const hit = searchAirports(q).find((x) => C.haversine(x, b0) < 100000);
+          if (hit && t[k] === b0) {
+            const old = b0.name;
+            setAirport(t, k, { name: aptLabel(hit), lat: hit.lat, lng: hit.lng, address: hit.name });
+            save(); renderAll();
+            toast((k === 'arrive' ? '去程' : '回程') + '機場「' + old + '」不是機場，已改成「' + aptLabel(hit) + '」，不對的話到行程設定更換', 8000);
+            continue; // setAirport 會再排一次航廈校正
+          }
+        } catch (e) { /* 載不到機場資料就維持提醒 */ }
+      }
       const a = t[k];
       if (!a || a.spot || looksStation(a.name) || !AIR_RE.test(a.name) || airFixing.has(t.id + k)) continue;
       airFixing.add(t.id + k);
@@ -1803,45 +1819,66 @@
       } finally { airFixing.delete(t.id + k); }
     }
   }
-  /** 去程抵達／回程出發機場與班機時間 */
+  /** 從內建機場資料庫找機場（不用網路、不花 Google 額度）：代號、中文名、英文名、城市都可以 */
+  function searchAirports(q) {
+    const T = window.TripTicket, AP = T && T.allAirports ? T.allAirports() : null;
+    if (!AP) return [];
+    const s = String(q || '').trim(); if (!s) return [];
+    const up = s.toUpperCase(), low = s.toLowerCase().replace(/機場|机场|空港|airport/gi, '').trim();
+    const out = [];
+    for (const a of AP) {
+      const zh = T.ZH[a.code] || '';
+      let sc = 0;
+      if (a.code === up) sc = 100;
+      else if (low && zh && (zh.includes(low) || low.includes(zh))) sc = 60;
+      else if (low && a.city && a.city.toLowerCase() === low) sc = 50;
+      else if (low && (a.name.toLowerCase().includes(low) || (a.alias || '').toLowerCase().includes(low))) sc = 30;
+      else if (low && a.city && a.city.toLowerCase().includes(low)) sc = 20;
+      if (sc) out.push({ a, sc: sc + (a.big ? 5 : 0) });
+    }
+    if (!out.length) { const m = T.matchAirport(s); if (m.airport && m.score > 1) out.push({ a: m.airport, sc: 1 }); }
+    return out.sort((x, y) => y.sc - x.sc).slice(0, 8).map((x) => x.a);
+  }
+  const aptLabel = (a) => (window.TripTicket.ZH[a.code] ? window.TripTicket.ZH[a.code] + '機場' : a.name);
+  /** 去程抵達／回程出發機場與班機時間：只能從機場清單選 */
   function setAirportModal(k) {
     const t = trip();
     const cur = t[k], other = t[k === 'arrive' ? 'depart' : 'arrive'];
     const lab = k === 'arrive' ? '去程抵達機場' : '回程出發機場';
-    const cand = t.places.filter((p) => p.cat === 'airport');
-    let found = [];
+    let found = [], picked = null;
+    const bad = cur && (looksStation(cur.name) || !AIR_RE.test(cur.name));
     openModal('<h3>' + lab + '</h3><p class="muted">' + (k === 'arrive' ? '第 1 天會從這裡出發，落地 1 小時後（出關）開始排行程，最後回到當晚住宿。' : '最後一天從住宿出發、結束在這裡；起飛前 2 小時要到機場，排太滿會提醒。') + '</p>' +
-      (cur ? '<p>目前：<b>' + esc(cur.name) + '</b></p>' : '') +
+      (cur ? '<p>目前：<b>' + esc(cur.name) + '</b>' + (bad ? ' <b class="warn">（不是機場）</b>' : '') + '</p>' : '') +
       '<label class="lbl">' + (k === 'arrive' ? '落地時間' : '起飛時間') + '（可不填）</label><input type="time" id="aTime" step="300" value="' + esc(t[k + 'Time'] || '') + '">' +
       (other && !cur ? '<button class="btn block" data-mact="same" style="margin-top:10px">用同一個機場：' + esc(other.name) + '</button>' : '') +
-      (cand.length ? '<label class="lbl">從地點清單選</label><select id="aSel"><option value="">— 選擇 —</option>' + cand.map((p) => '<option value="' + p.id + '">' + esc(p.name) + '</option>').join('') + '</select>' : '') +
-      '<label class="lbl">搜尋機場</label><div class="row gap"><input id="aQ" class="grow" placeholder="例：新千歲機場、成田機場、桃園機場"><button class="btn" data-mact="search">搜尋</button></div><div id="aRes"></div>' +
-      '<div class="row gap wrap" style="margin-top:12px"><button class="btn primary" data-mact="ok">儲存</button><button class="btn" data-mact="pick">' + I('map') + ' 在地圖上點</button>' +
+      '<label class="lbl">找機場（代號、城市或名稱，例：CTS、札幌、Sapporo、成田）</label><input id="aQ" autocomplete="off" placeholder="輸入後下面會列出機場"><div id="aRes" class="apt-res"></div>' +
+      '<div class="row gap wrap" style="margin-top:12px"><button class="btn primary" data-mact="ok">儲存</button>' +
       (cur ? '<button class="btn danger" data-mact="clear">不設機場</button>' : '') + '<button class="btn" data-mact="close">取消</button></div>', {
-      search: async () => {
-        const q = $('#aQ').value.trim(); if (!q) return;
-        const box = $('#aRes'); box.innerHTML = '<div class="muted small">搜尋中…</div>';
-        const near = t.places.length ? C.centroid(t.places) : null;
-        try { found = await SV.geocode(q, { settings: settings(), near }); } catch (e) { found = []; }
-        box.innerHTML = found.length ? found.slice(0, 6).map((r, i) => '<label class="result"><input type="radio" name="aPick" value="' + i + '"' + (i ? '' : ' checked') + '> <b>' + esc(r.name) + '</b><br><span class="muted">' + esc(r.address || '') + '</span></label>').join('') : '<div class="empty sm">找不到，換個關鍵字</div>';
-      },
       same: () => { setAirport(t, k, other); const tm = $('#aTime').value; t[k + 'Time'] = tm; closeModal(); save(); renderAll(); },
       ok: () => {
-        const r = document.querySelector('input[name=aPick]:checked');
-        const id = $('#aSel') ? $('#aSel').value : '';
-        if (r && found[+r.value]) setAirport(t, k, found[+r.value]);
-        else if (id) { const p = t.places.find((x) => x.id === id); setAirport(t, k, p); t.places = t.places.filter((x) => x !== p); }
-        else if (!cur) { toast('先搜尋或選一個機場'); return; }
-        t[k + 'Time'] = /^\d{2}:\d{2}$/.test($('#aTime').value) ? $('#aTime').value : '';
+        const tm = /^\d{2}:\d{2}$/.test($('#aTime').value) ? $('#aTime').value : '';
+        if (picked) setAirport(t, k, { name: aptLabel(picked), lat: picked.lat, lng: picked.lng, address: picked.name });
+        else if (!cur || bad) { toast('從清單選一個機場'); return; }
+        t[k + 'Time'] = tm;
         closeModal(); save(); renderAll();
         toast('已設定' + lab + '，可以重新「自動排行程」', 5000);
       },
-      pick: () => { closeModal(); setPick('air:' + k); },
       clear: () => { t[k] = null; t[k + 'Time'] = ''; closeModal(); save(); renderAll(); },
     });
-    const q = $('#aQ'); if (q) q.addEventListener('keydown', (e) => { if (e.key === 'Enter') modalActs.search(); });
-    // 目前設的不是機場（例如只寫了城市名）：直接幫忙搜「城市名 機場」
-    if (q && cur && (looksStation(cur.name) || !AIR_RE.test(cur.name))) { q.value = cur.name.replace(/駅|車站|站|Station/gi, '').trim() + ' 機場'; modalActs.search(); }
+    const q = $('#aQ'), box = $('#aRes');
+    const show = () => {
+      found = searchAirports(q.value);
+      picked = found[0] || null;
+      box.innerHTML = found.length ? found.map((a, i) => '<label class="result"><input type="radio" name="aPick" value="' + i + '"' + (i ? '' : ' checked') + '> <b>' + esc(aptLabel(a)) + '</b> <span class="muted">' + esc(a.code) + '</span><br><span class="muted small">' + esc(a.name + ' · ' + a.city + ', ' + a.country) + '</span></label>').join('')
+        : q.value.trim() ? '<div class="empty sm">找不到機場，換個寫法（代號或英文城市名）</div>' : '';
+    };
+    box.addEventListener('change', (e) => { if (e.target.name === 'aPick') picked = found[+e.target.value] || null; });
+    q.addEventListener('input', show);
+    loadAirportDB().then(() => {
+      if (cur && bad) q.value = cur.name.replace(/駅|車站|站|Station/gi, '').trim();
+      else if (!cur && other) q.value = '';
+      show();
+    }).catch(() => { box.innerHTML = '<div class="empty sm">機場資料載入失敗，請確認網路後再試</div>'; });
   }
 
   /** d=0：預設住宿（每天）；d>0：第 d 天晚上的住宿 */
@@ -2289,7 +2326,9 @@
     if (lastTripId && lastTripId !== S.data.current) { S.ui.nearby = null; if (nearbyLayer) nearbyLayer.clearLayers(); S.ui.results = null; S.ui.addMsg = ''; }
     lastTripId = S.data.current;
     { const t0 = trip(); const n = C.hotelsToNights(t0); if (n) { save(); toast('已把 ' + n + ' 間排進行程的住宿改成「那晚住這裡」，隔天會從這裡出發', 6000); } }
-    applyTheme(); renderTripSelect(); renderPanel(true); renderMap(!!fit); updateBadge(); }
+    applyTheme(); renderTripSelect(); renderPanel(true); renderMap(!!fit); updateBadge();
+    clearTimeout(airT); airT = setTimeout(() => fixAirportSpots(trip()), 800); }
+  let airT = null;
 
   function bind() {
     $('#tabs').addEventListener('click', (e) => { const b = e.target.closest('button[data-tab]'); if (!b) return; switchTab(b.dataset.tab); });

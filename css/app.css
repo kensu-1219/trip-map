@@ -833,3 +833,4 @@ html[data-theme="nier"] .night-run { border-radius: 0; }
 .pg-btn.accent { color: var(--pri); }
 .pg-btn.accent .ic { color: var(--pri); }
 .btn.sm.to-day { flex: none; white-space: nowrap; }
+.apt-res { max-height: 40vh; overflow-y: auto; margin-top: 6px; }

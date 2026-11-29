@@ -42,7 +42,7 @@
   const norm = (s) => String(s || '').toUpperCase().normalize('NFKD').replace(/[̀-ͯ]/g, '')
     .replace(/\bINTL\b/g, 'INTERNATIONAL').replace(/[^A-Z0-9぀-鿿 ]+/g, ' ').split(/\s+/).filter((w) => w && w !== 'AIRPORT' && w !== 'THE');
   function loadAirports(rows) {
-    AP = rows.map((r) => ({ code: r[0], name: r[1], city: r[2], country: r[3], lat: r[4], lng: r[5], big: !!r[7], toks: new Set(norm(r[1] + ' ' + r[2] + ' ' + r[6])) }));
+    AP = rows.map((r) => ({ code: r[0], name: r[1], city: r[2], country: r[3], lat: r[4], lng: r[5], big: !!r[7], alias: r[6] || '', toks: new Set(norm(r[1] + ' ' + r[2] + ' ' + r[6])) }));
     IDX = new Map();
     AP.forEach((a, i) => a.toks.forEach((t) => { if (!IDX.has(t)) IDX.set(t, []); IDX.get(t).push(i); }));
     const N = AP.length;
@@ -50,6 +50,7 @@
     AP.byCode = new Map(AP.map((a) => [a.code, a]));
     return AP.length;
   }
+  const allAirports = () => AP;
   const airportByCode = (c) => (AP && AP.byCode.get(String(c || '').toUpperCase())) || null;
   /** 回傳 {airport, score}：比對名稱詞，罕見的詞（如 CHITOSE）分數高 */
   function matchAirport(text) {
@@ -280,7 +281,7 @@
   }
   function daysBetween(a, b) { return Math.round((Date.parse(b + 'T00:00:00Z') - Date.parse(a + 'T00:00:00Z')) / 864e5); }
 
-  const api = { itemsToText, parseTicketText, parseBCBP, splitJourney, loadAirports, matchAirport, splitTwoAirports, airportByCode, terminalName, termShort, ZH, addDays, daysBetween, findDates, findTimes, findFlights, detectSystem };
+  const api = { itemsToText, parseTicketText, parseBCBP, splitJourney, loadAirports, matchAirport, splitTwoAirports, airportByCode, allAirports, terminalName, termShort, ZH, addDays, daysBetween, findDates, findTimes, findFlights, detectSystem };
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
   else root.TripTicket = api;
 })(typeof window !== 'undefined' ? window : globalThis);
