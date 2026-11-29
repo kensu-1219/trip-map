@@ -36,6 +36,14 @@
     return h + ' 小時' + (r ? ' ' + r + ' 分' : '');
   }
 
+  /** 窄欄位用：「45分」「1:08」 */
+  function fmtDurShort(s) {
+    if (!Number.isFinite(s)) return '—';
+    const min = Math.max(1, Math.round(s / 60));
+    if (min < 60) return min + '分';
+    return Math.floor(min / 60) + ':' + String(min % 60).padStart(2, '0');
+  }
+
   /* ---------- Google Maps 網址解析 ---------- */
   function decodeName(s) {
     try { s = decodeURIComponent(s.replace(/\+/g, ' ')); } catch (e) { s = s.replace(/\+/g, ' '); }
@@ -1448,7 +1456,7 @@
   }
 
   return {
-    haversine, validLatLng, uid, fmtDist, fmtDur, parseGoogleMapsUrl, parseCSV, parseImport,
+    haversine, validLatLng, uid, fmtDist, fmtDur, fmtDurShort, parseGoogleMapsUrl, parseCSV, parseImport,
     cleanKey, parseGeoJSON, parseTakeoutCSV, parseKML, newTrip, sanitizeTrip, sanitizePlace, mergePlaces,
     MODES, estimateLeg, suggestMode, gmapsDirUrl, gmapsPlaceUrl, gmapsDayUrl, appleDirUrl, applePlaceUrl, timeline, hm, toMin, centroid, balancedClusters,
     orderStops, planDays, pathLen, dayStops, legKey, parseOsrm, decodePolyline, parseGoogleRoute,

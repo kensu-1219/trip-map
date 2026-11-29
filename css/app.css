@@ -857,3 +857,37 @@ html[data-theme="illust"] .pick-box { border-radius: 6px 9px 7px 8px; }
 .day-tag, .btn.day-chip { flex: none; padding: 2px 9px; border-radius: 999px; border: 1.5px solid var(--c); color: var(--c); background: transparent; font-size: 12px; font-weight: 700; white-space: nowrap; }
 .btn.day-chip { height: 28px; }
 html[data-theme="nier"] .pick-list, html[data-theme="nier"] .day-tag, html[data-theme="nier"] .btn.day-chip { border-radius: 0; }
+
+/* ---------- v1.24：介面審查 ---------- */
+/* 區塊標題列：標題＋右側按鈕同一行，不再浮動蓋住 */
+.sec-row { display: flex; align-items: center; gap: 10px; }
+.sec-row > .sec { flex: 1; min-width: 0; margin-bottom: 0; }
+.sec-row > .btn { flex: none; }
+.setup-close { float: none; margin-top: 0; }
+.setup-done { margin-top: 6px; }
+/* 摘要列不換行 */
+.setup-sum .sum-t { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.setup-sum .muted.small { display: block; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* 天數膠囊：一行，放不下就橫向滑 */
+.route-bar { display: block; }
+.route-bar .chips.daychips { flex-wrap: nowrap; overflow-x: auto; scrollbar-width: none; padding: 6px 0 10px; }
+.route-bar .chips.daychips::-webkit-scrollbar { display: none; }
+.route-bar .chips.daychips .chip { min-width: 0; flex: none; }
+.chip.dchip { flex-direction: column; gap: 0; padding: 4px 10px; line-height: 1.1; min-width: 42px !important; border-color: color-mix(in srgb, var(--c) 45%, var(--line)); }
+.chip.dchip b { font: 700 14px var(--sans); color: var(--c); }
+.chip.dchip small { font: 500 10px var(--mono); color: var(--muted); }
+.chip.dchip::before { display: none !important; }
+html .chip.dchip.on, html[data-style] .chip.dchip.on, html[data-theme] .chip.dchip.on { background: var(--c); border-color: var(--c); color: #fff; }
+.chip.dchip.on b, .chip.dchip.on small { color: #fff; }
+/* 站序：拿掉彩色圓圈，改成小號等寬數字（跟著當天顏色） */
+.stop .num:not(.base), html[data-theme] .stop .num:not(.base) { width: 18px; height: auto; margin: 0; background: none !important; box-shadow: none !important; transform: none !important; border-radius: 0; color: var(--c); font: 700 13px var(--mono); justify-content: flex-end; }
+/* 地點分頁：依天數分組 */
+.pl-group { display: flex; align-items: baseline; gap: 8px; margin: 14px 0 2px; padding: 0 2px 4px; border-bottom: 2px solid var(--c); font-weight: 800; font-size: 14px; color: var(--c); }
+.pl-group small { font: 500 12px var(--mono); color: var(--muted); }
+.btn.sm.day-chip, .btn.sm.to-day { height: auto; min-height: 30px; padding: 4px 12px; line-height: 1.2; display: inline-flex; align-items: center; justify-content: center; gap: 4px; white-space: nowrap; flex: none; }
+.btn.sm.day-chip { border: 1.5px solid var(--line); color: var(--ink); background: var(--card); }
+/* 編輯視窗：營業時間欄不超出 */
+.modal .field.grow { min-width: 0; }
+.modal .field input { min-width: 0; max-width: 100%; }
+#eHours { width: 100%; box-sizing: border-box; }
+.route-bar .chips.daychips .chip { height: 42px; }

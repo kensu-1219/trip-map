@@ -215,7 +215,7 @@ with sync_playwright() as p:
     # 5) 設定住宿 + 自動排 3 天
     page.click('#tabs button[data-tab=plan]')
     page.click('[data-act=setBase]')
-    page.select_option('#bSel', label='一蘭 拉麵 新宿店')
+    page.select_option('#hSel', label='一蘭 拉麵 新宿店')
     page.click('[data-mact=ok]')
     open_setup(page)
     page.fill('#startDate', '2026-12-20'); page.dispatch_event('#startDate', 'change')
@@ -485,7 +485,8 @@ with sync_playwright() as p:
     page2.evaluate("TripApp.S.ui.dayFilter=0; TripApp.renderAll()")
     # 地點分頁：每個地點顯示在第幾天、可改
     page2.click('#tabs button[data-tab=places]'); page2.wait_for_timeout(300)
-    check('地點分頁每個地點有「第 N 天」或「加到行程」按鈕', page2.locator(f'.stop[data-id="{oid}"] .day-chip').inner_text().strip() == '第 3 天')
+    grp_txt = page2.evaluate(f"(()=>{{let e=document.querySelector('#tabBody .stop[data-id=\"{oid}\"]');while(e&&!e.classList.contains('pl-group'))e=e.previousElementSibling;return e?e.textContent:''}})()")
+    check('地點分頁依天數分組，地點在「第 3 天」組、有「改天」按鈕', grp_txt.startswith('第 3 天') and page2.locator(f'.stop[data-id="{oid}"] .day-chip').inner_text().strip() == '改天', grp_txt)
     page2.click(f'.stop[data-id="{oid}"] .day-chip'); page2.wait_for_selector('.daygrid'); page2.click('[data-mact=d1]'); page2.wait_for_timeout(300)
     check('從地點分頁改到第 1 天', page2.evaluate(f"TripApp.trip().places.find(p=>p.id=='{oid}').day") == 1)
     page2.click('#tabs button[data-tab=plan]'); page2.wait_for_timeout(200)
@@ -700,8 +701,8 @@ with sync_playwright() as p:
     vp.click('[data-act=reorder]')
     # v1.7：每晚不同住宿
     vp.click('[data-act=filter][data-d="0"]'); vp.wait_for_timeout(200)
-    vp.locator('[data-act=dayHotel][data-d="2"]').first.click(); vp.wait_for_selector('#bSel')
-    vp.select_option('#bSel', label='台場'); vp.click('[data-mact=ok]'); vp.wait_for_timeout(300)
+    vp.locator('[data-act=dayHotel][data-d="2"]').first.click(); vp.wait_for_selector('#hSel')
+    vp.select_option('#hSel', label='台場'); vp.click('[data-mact=ok]'); vp.wait_for_timeout(300)
     check('設定 Day 2 晚上住宿', vp.evaluate("TripApp.trip().dayBase[2] && TripApp.trip().dayBase[2].name") == '台場')
     vp.click('[data-act=autoplan]'); vp.click('[data-mact=ok]'); vp.wait_for_timeout(800)
     e3 = vp.evaluate("(()=>{const e=TripApp.C.dayEnds(TripApp.trip(),3);return [e.start.name,e.end.name]})()")
@@ -805,9 +806,9 @@ with sync_playwright() as p:
     for _ in range(8): vp.click('[data-act=days][data-d="1"]')
     vp.wait_for_timeout(300)
     box = vp.evaluate("(()=>{const c=document.querySelector('.route-bar .chips');return [c.scrollWidth,c.clientWidth,c.getBoundingClientRect().height]})()")
-    check('12 天的天數晶片換行顯示（不用橫向捲動）', box[0] <= box[1] + 2 and box[2] > 50, str(box))
-    dot = vp.evaluate("getComputedStyle(document.querySelector('.route-bar .chip[data-d=\"1\"]'),'::before').backgroundColor")
-    check('天數晶片的色點正常顯示（HTML 屬性沒壞）', dot not in ('rgba(0, 0, 0, 0)', 'transparent') and vp.locator('.route-bar .chip[data-d="1"] .en').count() == 1, dot)
+    check('12 天的天數膠囊維持一行（橫向滑動，不多佔一排）', box[2] < 62 and box[0] > box[1], str(box))
+    dot = vp.evaluate("getComputedStyle(document.querySelector('.route-bar .chip[data-d=\"1\"] b')).color")
+    check('天數膠囊的數字用當天顏色（HTML 屬性沒壞）', dot not in ('rgba(0, 0, 0, 0)', 'transparent') and vp.locator('.route-bar .chip[data-d="1"] b').inner_text() == '1', dot)
     vp.locator('.route-bar').scroll_into_view_if_needed(); vp.screenshot(path=f'{OUT}/38_day_chips.png')
     # 刪除某一天
     nd = vp.evaluate('TripApp.trip().days')
