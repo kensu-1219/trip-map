@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.23.0';
+  const VERSION = '1.23.1';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1534,7 +1534,7 @@
       ['其他天（勾了會移到這天）', pool.filter((p) => p.day && p.day !== d && p.day <= t.days).sort((a, b) => a.day - b.day || a.order - b.order)],
     ];
     const row = (p) => '<label class="pick-row" data-name="' + esc(p.name.toLowerCase()) + '"><input type="checkbox" value="' + p.id + '"' + (p.day === d ? ' checked' : '') + '>' +
-      '<span class="pick-ic">' + catIc(p.cat) + '</span><span class="grow"><b>' + esc(p.name) + '</b>' + (p.note ? '<br><small class="muted">' + esc(p.note.slice(0, 40)) + '</small>' : '') + '</span>' +
+      '<span class="pick-box"></span>' + thumb(p) + '<span class="grow"><b>' + esc(p.name) + '</b>' + (p.note ? '<br><small class="muted">' + esc(p.note.slice(0, 40)) + '</small>' : '') + '</span>' +
       (p.day && p.day !== d ? '<span class="day-tag" style="--c:' + dc(p.day) + '">第 ' + p.day + ' 天</span>' : '') + '</label>';
     const count = () => { const n = document.querySelectorAll('.pick-list input:checked').length; const b = $('#pickCount'); if (b) b.textContent = n; };
     openModal('<h3>第 ' + d + ' 天要去哪些地方</h3><p class="muted small">勾選後按「確定」。原本排好的順序會保留，新勾的排在後面，之後在行程裡按住 ⠿ 拖曳調整。</p>' +

@@ -839,7 +839,19 @@ html[data-theme="nier"] .night-run { border-radius: 0; }
 .pick-list { max-height: 52vh; overflow-y: auto; margin: 8px 0 10px; border: 1px solid var(--hair); border-radius: 12px; }
 .pick-h { position: sticky; top: 0; z-index: 1; padding: 6px 12px; font-size: 12px; font-weight: 700; color: var(--muted); background: var(--card); border-bottom: 1px solid var(--hair); }
 .pick-row { display: flex; align-items: center; gap: 10px; padding: 9px 12px; border-bottom: 1px solid var(--hair); cursor: pointer; }
-.pick-row input { width: 20px; height: 20px; flex: none; accent-color: var(--pri); }
+/* 自己畫的勾選框：跟主題同色，原生核取方塊藏起來（仍可用鍵盤／點整列切換） */
+.pick-row { position: relative; }
+.pick-row input { position: absolute; opacity: 0; width: 1px; height: 1px; pointer-events: none; }
+.pick-box { flex: none; width: 24px; height: 24px; border-radius: 7px; border: 2px solid var(--line); background: var(--card); display: grid; place-items: center; transition: background .12s, border-color .12s; }
+.pick-box::after { content: ''; width: 6px; height: 11px; border: solid transparent; border-width: 0 2.5px 2.5px 0; transform: translateY(-1px) rotate(45deg); }
+.pick-row input:checked + .pick-box { background: var(--pri); border-color: var(--pri); }
+.pick-row input:checked + .pick-box::after { border-color: var(--on-pri, #fff); }
+.pick-row input:focus-visible + .pick-box { outline: 2px solid var(--pri); outline-offset: 2px; }
+.pick-row:has(input:checked) { background: color-mix(in srgb, var(--pri) 7%, transparent); }
+.pick-row .thumb, .pick-row .cat { width: 44px; height: 44px; }
+.pick-row .cat { flex: none; display: grid; place-items: center; border-radius: 10px; background: var(--soft); }
+html[data-theme="nier"] .pick-box { border-radius: 0; }
+html[data-theme="illust"] .pick-box { border-radius: 6px 9px 7px 8px; }
 .pick-row b { font-size: 14px; font-weight: 600; }
 .pick-ic .ic { width: 18px; height: 18px; color: var(--ink-soft); }
 .day-tag, .btn.day-chip { flex: none; padding: 2px 9px; border-radius: 999px; border: 1.5px solid var(--c); color: var(--c); background: transparent; font-size: 12px; font-weight: 700; white-space: nowrap; }
