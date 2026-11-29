@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.20.0';
+  const VERSION = '1.21.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1763,7 +1763,8 @@
   function airportRow(t, k) {
     const a = t[k], tm = t[k + 'Time'];
     const lab = k === 'arrive' ? '去程抵達' : '回程出發';
-    const warn = a && looksStation(a.name) ? ' <b class="warn">這看起來是車站不是機場，請按「更換」重新搜尋機場</b>' : '';
+    const warn = a && looksStation(a.name) ? ' <b class="warn">這看起來是車站不是機場，請按「更換」重新選機場</b>'
+      : a && !AIR_RE.test(a.name) ? ' <b class="warn">「' + esc(a.name) + '」看起來是城市或地址，不是機場，路線會停在市區。請按「更換」選機場</b>' : '';
     return '<div class="row gap base-row">' + catIc('airport') + ' <span class="grow">' + (a ? '<b>' + esc(a.name) + '</b>' + warn + ' <span class="muted">' + lab + (tm ? ' ' + tm + (k === 'arrive' ? ' 落地' : ' 起飛') : '') + '</span>' : '<span class="muted">' + lab + '機場：未設定（' + (k === 'arrive' ? '第 1 天從機場出發' : '最後一天結束在機場') + '）</span>') + '</span><button class="btn sm" data-act="setAirport" data-k="' + k + '">' + (a ? '更換' : '設定') + '</button></div>';
   }
   /** exact：使用者在地圖上點的、或 Google 給的機場本身 → 位置已經準，不再校正 */
@@ -1783,7 +1784,7 @@
   async function fixAirportSpots(t) {
     for (const k of ['arrive', 'depart']) {
       const a = t[k];
-      if (!a || a.spot || looksStation(a.name) || airFixing.has(t.id + k)) continue;
+      if (!a || a.spot || looksStation(a.name) || !AIR_RE.test(a.name) || airFixing.has(t.id + k)) continue;
       airFixing.add(t.id + k);
       try {
         const qs = settings().gkey ? [a.name] : [a.name + ' terminal', a.name];
@@ -1839,6 +1840,8 @@
       clear: () => { t[k] = null; t[k + 'Time'] = ''; closeModal(); save(); renderAll(); },
     });
     const q = $('#aQ'); if (q) q.addEventListener('keydown', (e) => { if (e.key === 'Enter') modalActs.search(); });
+    // 目前設的不是機場（例如只寫了城市名）：直接幫忙搜「城市名 機場」
+    if (q && cur && (looksStation(cur.name) || !AIR_RE.test(cur.name))) { q.value = cur.name.replace(/駅|車站|站|Station/gi, '').trim() + ' 機場'; modalActs.search(); }
   }
 
   /** d=0：預設住宿（每天）；d>0：第 d 天晚上的住宿 */
@@ -2285,6 +2288,7 @@
   function renderAll(fit) {
     if (lastTripId && lastTripId !== S.data.current) { S.ui.nearby = null; if (nearbyLayer) nearbyLayer.clearLayers(); S.ui.results = null; S.ui.addMsg = ''; }
     lastTripId = S.data.current;
+    { const t0 = trip(); const n = C.hotelsToNights(t0); if (n) { save(); toast('已把 ' + n + ' 間排進行程的住宿改成「那晚住這裡」，隔天會從這裡出發', 6000); } }
     applyTheme(); renderTripSelect(); renderPanel(true); renderMap(!!fit); updateBadge(); }
 
   function bind() {

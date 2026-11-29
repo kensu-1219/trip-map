@@ -914,6 +914,26 @@
     for (let k = d - 1; k >= 1; k--) if (db[k]) return db[k];
     return null;
   }
+  /**
+   * 排進某天的住宿地點 → 變成那天晚上的住宿（dayBase），不再當成要「停留」的景點。
+   * 回傳搬了幾個。回程日（最後一天且有回程機場）沒有過夜，不搬。
+   */
+  /** 是不是住的地方：分類是住宿，或名稱／備註寫了旅館、飯店、住宿… */
+  const LODGE_RE = /住宿|旅館|旅亭|民宿|飯店|酒店|ホテル|宿泊|\bhotel\b|\binn\b|hostel|ryokan|guest\s*house/i;
+  function isLodging(p) { return !!p && (p.cat === 'hotel' || LODGE_RE.test((p.name || '') + ' ' + (p.note || ''))); }
+  function hotelsToNights(trip) {
+    let n = 0;
+    const days = Math.max(1, trip.days | 0);
+    trip.places = trip.places.filter((p) => {
+      if (!isLodging(p) || !(p.day >= 1 && p.day <= days) || (p.day === days && trip.depart)) return true;
+      trip.dayBase = trip.dayBase || {};
+      const h = sanitizePlace({ ...p, id: 'base-' + p.day, day: 0, order: 0, locked: false, cat: 'hotel' });
+      if (!h) return true;
+      trip.dayBase[p.day] = h; n++;
+      return false;
+    });
+    return n;
+  }
   /** 兩個點是不是同一個地方（同一間旅館不同晚的設定是不同物件） */
   function samePlace(a, b) {
     if (!a || !b) return false;
@@ -1070,7 +1090,8 @@
   function planDays(trip) {
     const days = Math.max(1, trip.days | 0);
     const places = trip.places.map((p) => ({ ...p }));
-    const free = places.filter((p) => !(p.locked && p.day >= 1 && p.day <= days));
+    // 住宿不當景點分天（住宿是「第幾晚住哪」，用「今晚」或「加到行程」設定）
+    const free = places.filter((p) => !isLodging(p) && !(p.locked && p.day >= 1 && p.day <= days));
     const lockedCount = new Array(days).fill(0);
     places.forEach((p) => { if (p.locked && p.day >= 1 && p.day <= days) lockedCount[p.day - 1]++; });
     const total = places.length;
@@ -1431,6 +1452,6 @@
     cleanKey, parseGeoJSON, parseTakeoutCSV, parseKML, newTrip, sanitizeTrip, sanitizePlace, mergePlaces,
     MODES, estimateLeg, suggestMode, gmapsDirUrl, gmapsPlaceUrl, gmapsDayUrl, appleDirUrl, applePlaceUrl, timeline, hm, toMin, centroid, balancedClusters,
     orderStops, planDays, pathLen, dayStops, legKey, parseOsrm, decodePolyline, parseGoogleRoute,
-    b64urlEncode, b64urlDecode, packTrip, unpackTrip, dayColor, PALETTE, CATS, guessCat, catFromGoogleType, parseHours, hoursWarning, THEMES, NEARBY, NEARBY_G, parseGoogleNearby, overpassQuery, parseOverpass, fmtFare, buildICS, CAT_COLOR, BOOK_TYPES, sanitizeBooking, bookingsOn, sanitizeExpense, settle, parseItineraryText, cleanPlaceName, wikiPick, wikiLangs, PHOTO_GEO_CATS, sanitizePhoto, parseOSMHours, parseGoogleWeek, hoursFor, weekSummary, nightHotel, samePlace, dayEnds, multiHotel, sanitizeFlights, leaveHomeMin, clearDay, removeDay, parseNoteTags, applyNoteTags, placeMeals, dayStartTime, departDeadline, CLEAR_MIN, CHECKIN_MIN,
+    b64urlEncode, b64urlDecode, packTrip, unpackTrip, dayColor, PALETTE, CATS, guessCat, catFromGoogleType, parseHours, hoursWarning, THEMES, NEARBY, NEARBY_G, parseGoogleNearby, overpassQuery, parseOverpass, fmtFare, buildICS, CAT_COLOR, BOOK_TYPES, sanitizeBooking, bookingsOn, sanitizeExpense, settle, parseItineraryText, cleanPlaceName, wikiPick, wikiLangs, PHOTO_GEO_CATS, sanitizePhoto, parseOSMHours, parseGoogleWeek, hoursFor, weekSummary, nightHotel, samePlace, hotelsToNights, isLodging, dayEnds, multiHotel, sanitizeFlights, leaveHomeMin, clearDay, removeDay, parseNoteTags, applyNoteTags, placeMeals, dayStartTime, departDeadline, CLEAR_MIN, CHECKIN_MIN,
   };
 });

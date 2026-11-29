@@ -395,7 +395,8 @@ with sync_playwright() as p:
     # 旅宿當站點：到了就休息
     page2.evaluate("(()=>{const t=TripApp.trip();const p=t.places.find(p=>p.name.includes('東京都庁'));p.cat='hotel';p.day=1;p.order=99;TripApp.S.ui.dayFilter=0;TripApp.renderAll()})()"); page2.wait_for_timeout(400)
     page2.click('#tabs button[data-tab=plan]'); page2.wait_for_timeout(300)
-    check('旅宿站點顯示「到旅宿休息」', '到旅宿休息' in page2.inner_text('#tabBody'))
+    d1 = page2.locator('.day[data-day="1"]').inner_text()
+    check('排進第 1 天的旅宿 → 變成當晚住宿（入住休息）', '東京都庁' in d1 and '入住休息' in d1, d1[-80:].replace('\n', ' '))
     # 連住同一間、回程日到機場、隔天從前一晚旅館出發
     page2.evaluate("""(()=>{const t=TripApp.trip(),C=TripApp.C;t.days=4;t.startDate='2026-12-20';
       t.places.forEach(p=>{if(p.day===4){p.day=0;p.locked=false}});
@@ -426,6 +427,23 @@ with sync_playwright() as p:
     page2.click('.night-chips [data-mact=n3]')
     check('今晚視窗可勾住哪幾晚', page2.locator('.night-chips .chip.on').count() == 2, str(page2.locator('.night-chips .chip.on').count()))
     page2.click('[data-mact=close]')
+    # 使用者的實際情況：住宿當成景點排在第 1、5 天；機場只寫了「Sapporo」（札幌市區）
+    page2.evaluate("""(()=>{const t=TripApp.trip(),C=TripApp.C;t.days=7;t.dayBase={};t.base=null;
+      t.places.push(C.sanitizePlace({name:'Hotel Furukawa',lat:43.0565,lng:141.3500,cat:'hotel',day:1,order:2}));
+      t.places.push(C.sanitizePlace({name:'THE GATE HOTEL 札幌',lat:43.0600,lng:141.3540,cat:'hotel',day:5,order:2}));
+      t.arrive=C.sanitizePlace({name:'Sapporo',lat:43.0707,lng:141.3553,id:'arrive',day:0,cat:'airport',spot:true});
+      t.depart=C.sanitizePlace({name:'Sapporo',lat:43.0707,lng:141.3553,id:'depart',day:0,cat:'airport',spot:true});
+      TripApp.S.ui.dayFilter=0;TripApp.renderAll()})()"""); page2.wait_for_timeout(600)
+    nh = page2.evaluate("[1,2,3,4,5,6].map(d=>(TripApp.C.nightHotel(TripApp.trip(),d)||{}).name)")
+    check('排進第 1 天的住宿 → 第 1–4 晚都住這裡，第 5 天換飯店', nh == ['Hotel Furukawa'] * 4 + ['THE GATE HOTEL 札幌'] * 2, str(nh))
+    check('住宿不再當成景點停留', page2.evaluate("!TripApp.trip().places.some(p=>p.cat==='hotel'&&p.day>0)"))
+    check('第 2 天從 Hotel Furukawa 出發', page2.evaluate("TripApp.C.dayEnds(TripApp.trip(),2).start.name") == 'Hotel Furukawa')
+    page2.evaluate("localStorage.setItem('tripmap.setup.'+TripApp.trip().id,'1'); TripApp.renderAll()"); page2.wait_for_timeout(300)
+    check('機場只寫城市名時提醒不是機場', '看起來是城市或地址' in page2.inner_text('#tabBody'))
+    page2.click('[data-act=setAirport][data-k=depart]'); page2.wait_for_timeout(600)
+    check('按更換時自動搜「Sapporo 機場」', page2.input_value('#aQ') == 'Sapporo 機場')
+    page2.click('[data-mact=close]')
+    page2.evaluate("(()=>{const t=TripApp.trip();t.arrive=null;t.depart=null;t.days=4;TripApp.renderAll()})()")
     # 未排入的地點：一顆「加到行程」
     page2.evaluate("(()=>{const t=TripApp.trip();t.places.push(TripApp.C.sanitizePlace({name:'小樽運河',lat:43.1997,lng:140.9947,day:0}));TripApp.S.ui.dayFilter=0;TripApp.renderAll()})()"); page2.wait_for_timeout(300)
     oid = page2.evaluate("TripApp.trip().places.find(p=>p.name==='小樽運河').id")
