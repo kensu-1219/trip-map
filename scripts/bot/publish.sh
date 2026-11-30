@@ -61,17 +61,17 @@ fi
 # ---- 建分支、開 PR ----
 BR="claude/issue-$N-$GITHUB_RUN_ID"
 git checkout -q -b "$BR"
-git add -A -- . ':!bot-out' ':!tests/out'
+git add -A -- . ':!bot-out'
 TITLE=$(gh issue view "$N" --repo "$REPO" --json title -q .title)
 git commit -qm "Claude：#$N $TITLE" || { echo "沒有東西可提交"; exit 1; }
 git push -q "$PUSH_URL" "$BR"
 
 ROUNDS=$(jq -r '.rounds | length' $R)
-TESTS=$(jq -r '.rounds[-1].tests | "單元測試 \(.unit)；端對端 \(.e2e)"' $R)
+TESTS=$(jq -r '.rounds[-1].tests.line // "（沒有跑測試）"' $R)
 REVIEW=$(jq -r '.rounds[-1].review | "審查：\(.verdict)。\(.note // "")\n" + ((.problems // []) | map("- " + .) | join("\n"))' $R)
 DATAWARN=""
 if [ "$(jq -r '.dataRisk // false' $R)" = "true" ]; then DATAWARN="
-> ⚠️ **這次動到資料相關程式**（$(jq -r '(.dataFiles // []) | join("、")' $R)）。已存的行程如果出問題，按 Revert 只能還原程式，雲端資料需要另外處理。"; fi
+> ⚠️ **這次動到資料相關程式**（$(jq -r '(.dataFiles // []) | join("、")' $R)）。已存的資料如果出問題，按 Revert 只能還原程式，雲端資料需要另外處理。"; fi
 
 BODY="提需求：#$N（@$AUTHOR）
 
@@ -97,9 +97,9 @@ fi
 AUTO=$(jq -r .autoMerge .github/claude-bot.json)
 if [ "$STATUS" = "approved" ] && [ "$AUTO" = "true" ]; then
   if gh pr merge "$PR_URL" --repo "$REPO" --squash --delete-branch; then
-    gh api -X POST "repos/$REPO/pages/builds" >/dev/null 2>&1 || true
+    [ "$(jq -r '.deployPages // false' .github/claude-bot.json)" = "true" ] && { gh api -X POST "repos/$REPO/pages/builds" >/dev/null 2>&1 || true; }
     gh issue close "$N" --repo "$REPO" --reason completed >/dev/null 2>&1 || true
-    gh issue comment "$N" --repo "$REPO" --body "✅ 已上線（網站約 1–2 分鐘後更新，手機上打開設定 → 檢查更新就會看到）。
+    gh issue comment "$N" --repo "$REPO" --body "✅ 已上線（$(jq -r '.liveNote // "網站約 1–2 分鐘後更新"' .github/claude-bot.json)）。
 
 $SUMMARY
 $DATAWARN

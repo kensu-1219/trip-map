@@ -1,4 +1,5 @@
 name: Claude 改需求
+# 通用流程（claude-bot-kit）。專案設定都在 .github/claude-bot.json，說明見 scripts/bot/README.md。
 on:
   issues:
     types: [labeled]
@@ -77,6 +78,7 @@ jobs:
           mkdir -p "$RUNNER_TEMP/bot"
           cp -r scripts/bot/. "$RUNNER_TEMP/bot/"
           cp .git/config "$RUNNER_TEMP/bot/gitconfig"
+          cp .github/claude-bot.json "$RUNNER_TEMP/bot/claude-bot.json"
 
       - name: Claude 修改、測試、審查
         if: steps.gate.outputs.ok == 'true'
@@ -95,7 +97,8 @@ jobs:
           cp "$RUNNER_TEMP/bot/gitconfig" .git/config
           rm -rf .git/hooks
           git config core.hooksPath /dev/null
-          git checkout HEAD -- .github scripts/bot tests/fixtures
+          git checkout HEAD -- .github scripts/bot
+          jq -r '.protect[]?' "$RUNNER_TEMP/bot/claude-bot.json" | while IFS= read -r p; do git checkout HEAD -- "$p" 2>/dev/null || true; done
           git worktree add -f /tmp/before HEAD || true
           python3 "$RUNNER_TEMP/bot/shots.py" /tmp/before bot-out/before bot-out/shots.json || true
           python3 "$RUNNER_TEMP/bot/shots.py" . bot-out/after bot-out/shots.json || true

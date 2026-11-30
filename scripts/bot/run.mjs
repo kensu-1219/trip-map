@@ -17,18 +17,23 @@ const sh = (cmd) => { try { return execSync(cmd, { encoding: 'utf8', maxBuffer: 
 const extra = fs.existsSync('bot-out/comments.txt') ? fs.readFileSync('bot-out/comments.txt', 'utf8').trim() : '';
 const request = (`#${issue.number} ${issue.title}\n\n${issue.body || ''}` + (extra ? `\n\n後來的補充留言：\n${extra}` : '')).slice(0, 12000);
 
+const APP = cfg.app || process.env.GITHUB_REPOSITORY;
+const PROTECT = cfg.protect || ['.github/', 'scripts/bot/'];
+const TESTS = cfg.tests || [];
+const AGENT_TEST = TESTS.find(t => t.agent);
+const SH = cfg.shots;
 const FIX_RULES = `
-你在 GitHub Actions 裡，依照使用者的需求修改 trip-map（旅遊地圖 PWA）。沒有人能即時回答你的問題：需求不清楚時，採用最合理的解讀，並在最後的摘要裡說明你怎麼解讀。
+你在 GitHub Actions 裡，依照使用者的需求修改 ${APP}。沒有人能即時回答你的問題：需求不清楚時，採用最合理的解讀，並在最後的摘要裡說明你怎麼解讀。需求要的東西如果已經存在，就不要重做，在摘要裡說明在哪裡。
 規則：
-- 先讀 CLAUDE.md 和相關程式，再動手；改動盡量小、只做需求要的事。
-- 介面文字用繁體中文，風格和現有畫面一致；手機（約 393px 寬）一定要能用。
-- 不要修改 .github/、scripts/bot/、tests/fixtures/。
-- 版本號：js/app.js 的 VERSION 和 sw.js 的 VERSION 一起加一（小改加第三位，新功能加第二位），並在 CHANGELOG.md 最上面寫一段這次的更新（繁體中文、條列）。
-- 改完執行 node --test tests/core.test.js 確認通過（這是唯一能用的指令；看差異請直接讀檔）（端對端測試會由流程另外跑）。
-- 截圖：最後用 Write 寫 bot-out/shots.json，指定 1–3 個「看得到這次改動」的畫面，流程會用範例行程拍改前／改後（手機與桌機）。格式：
-  {"screens":[{"name":"設定視窗","steps":[{"click":"#btnSettings"},{"scroll":"[data-mact=update]"}]}]}
-  步驟只能用 {"tab":"plan|places|list|add"}（切分頁）、{"click":"CSS 選擇器"}、{"scroll":"CSS 選擇器"}（捲到看得見）、{"wait":毫秒}。畫面從「載入範例行程後的首頁」開始；選擇器請從程式裡找實際存在的 id、data-act、data-mact。改動就在首頁時寫 {"screens":[{"name":"首頁","steps":[]}]}。
-- 最後一則回覆：用 2–4 句繁體中文，向提需求的人（不懂程式）說明改了什麼、在 App 哪裡看得到。不要提測試、檔名、程式碼或你沒做的事，流程會另外附上測試結果和截圖。`;
+- 先讀 CLAUDE.md（有的話）和相關程式，再動手；改動盡量小、只做需求要的事。
+${(cfg.rules || []).map(r => '- ' + r).join('\n')}
+- 不要修改 ${PROTECT.join('、')}。
+` + (AGENT_TEST ? `- 改完執行 ${AGENT_TEST.cmd} 確認通過（這是唯一能用的指令；看差異請直接讀檔）。其他測試由流程另外跑。\n` : '- 你不能執行指令；測試由流程另外跑。\n')
+  + (SH ? `- 截圖：最後用 Write 寫 bot-out/shots.json，指定 1–3 個「看得到這次改動」的畫面，流程會拍改前／改後（手機與桌機）。格式：
+  {"screens":[{"name":"畫面名稱","steps":[{"click":"CSS 選擇器"},{"scroll":"CSS 選擇器"}]}]}
+  步驟只能用 {"click":"CSS 選擇器"}、{"scroll":"CSS 選擇器"}（捲到看得見）、{"wait":毫秒}。畫面從「${SH.start || '首頁'}」開始；選擇器請從程式裡找實際存在的。${SH.hint || ''}改動就在起始畫面時寫 {"screens":[{"name":"首頁","steps":[]}]}。
+` : '')
+  + `- 最後一則回覆：用 2–4 句繁體中文，向提需求的人（不懂程式）說明改了什麼、在哪裡看得到。不要提測試、檔名、程式碼或你沒做的事，流程會另外附上測試結果和截圖。`;
 
 async function runAgent(prompt, opts) {
   let text = '', cost = 0, ok = false, sub = '';
@@ -38,22 +43,24 @@ async function runAgent(prompt, opts) {
   return { text, cost, ok, sub };
 }
 
+// 測試在拿掉 API 金鑰的環境裡跑，Claude 寫的程式讀不到金鑰
 function runTests() {
-  // 測試在拿掉 API 金鑰的環境裡跑，Claude 寫的程式讀不到金鑰
   const env = { ...process.env }; delete env.ANTHROPIC_API_KEY;
-  const unit = spawnSync('node', ['--test', 'tests/core.test.js'], { encoding: 'utf8', env });
-  const unitOut = (unit.stdout || '') + (unit.stderr || '');
-  const pass = (unitOut.match(/# pass (\d+)/) || [])[1], fail = (unitOut.match(/# fail (\d+)/) || [])[1];
-  let e2eOk = true, e2eSum = '（略過：沒有瀏覽器）', e2eFails = '';
-  if (process.env.CHROME && fs.existsSync(process.env.CHROME)) {
-    const e = spawnSync('python3', ['tests/e2e.py'], { encoding: 'utf8', timeout: 15 * 60e3, env });
-    const out = (e.stdout || '') + (e.stderr || '');
-    e2eOk = e.status === 0;
-    e2eSum = (out.match(/\n(\d+\/\d+ 通過)/) || [])[1] || (e2eOk ? '通過' : '失敗（沒有跑完）');
-    e2eFails = out.split('\n').filter(l => l.startsWith('❌')).slice(0, 15).join('\n') || (e2eOk ? '' : out.slice(-1500));
+  const res = [];
+  for (const t of TESTS) {
+    if (t.needsChrome && !(process.env.CHROME && fs.existsSync(process.env.CHROME))) { res.push({ name: t.name, ok: true, sum: '略過（沒有瀏覽器）', fails: '' }); continue; }
+    const r = spawnSync('bash', ['-c', t.cmd], { encoding: 'utf8', env, timeout: (t.timeoutMin || 10) * 60e3, maxBuffer: 64 << 20 });
+    const out = (r.stdout || '') + (r.stderr || ''), ok = r.status === 0;
+    const np = out.match(/# pass (\d+)/), nf = out.match(/# fail (\d+)/), frac = out.match(/(\d+\/\d+ 通過)/);
+    const sum = np ? `${np[1]} 通過、${nf ? nf[1] : 0} 失敗` : frac ? frac[1] : (ok ? '通過' : '失敗');
+    const fl = t.failPrefix ? out.split('\n').filter(l => l.startsWith(t.failPrefix)).slice(0, 15).join('\n') : '';
+    res.push({ name: t.name, ok, sum, fails: ok ? '' : (fl || out.slice(-1500)) });
   }
-  const unitOk = unit.status === 0;
-  return { ok: unitOk && e2eOk, unit: `${pass || 0} 通過、${fail || 0} 失敗`, unitTail: unitOk ? '' : unitOut.slice(-1500), e2e: e2eSum, e2eFails };
+  return {
+    ok: res.every(x => x.ok),
+    line: res.map(x => `${x.name} ${x.sum}`).join('；') || '（沒有設定測試）',
+    fails: res.filter(x => !x.ok).map(x => `${x.name}：\n${x.fails}`).join('\n'),
+  };
 }
 
 function currentDiff() {
@@ -73,14 +80,14 @@ try {
       : `你上一輪的修改還有問題，請在目前的工作目錄上繼續修正（不要重來）。\n\n原本的需求：\n<request>\n${request}\n</request>\n\n要處理的問題：\n${feedback}`;
     const fix = await runAgent(prompt, {
       cwd: process.cwd(), model: cfg.model, permissionMode: 'dontAsk', settingSources: ['project'],
-      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(node --test tests/core.test.js)'],
+      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', ...(AGENT_TEST ? [`Bash(${AGENT_TEST.cmd})`] : [])],
       maxTurns: 80, maxBudgetUsd: cfg.maxUsdPerFix || 3,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: FIX_RULES },
     });
     result.cost += fix.cost;
     const diff = currentDiff();
     const touched = [...new Set([...diff.matchAll(/^diff --git a\/(\S+)/gm)].map(m => m[1]))];
-    const forbidden = touched.filter(f => f.startsWith('.github/') || f.startsWith('scripts/bot/') || f.startsWith('tests/fixtures/'));
+    const forbidden = touched.filter(f => PROTECT.some(p => f === p || f.startsWith(p)));
     const R = { round, summary: fix.text.trim(), fixOk: fix.ok, fixStop: fix.sub, touched };
     result.rounds.push(R);
     if (!diff.trim()) { result.status = fix.ok ? 'nochange' : 'error'; result.note = fix.ok ? 'Claude 判斷不需要修改程式。' : `Claude 沒有完成（${fix.sub}）。`; break; }
@@ -90,11 +97,11 @@ try {
 
     const tests = runTests(); R.tests = tests;
     const dataTouched = touched.filter(f => (cfg.dataFiles || []).includes(f));
-    const reviewPrompt = `你是獨立的程式審查者，只看下面的資料，判斷這次修改能不能直接上線到 trip-map（旅遊地圖 PWA，使用者在手機上用）。
+    const reviewPrompt = `你是獨立的程式審查者，只看下面的資料，判斷這次修改能不能直接上線到 ${APP}。
 <request>\n${request}\n</request>
-<tests>\n單元測試：${tests.unit}\n端對端測試：${tests.e2e}\n${tests.e2eFails}\n${tests.unitTail}\n</tests>
+<tests>\n${tests.line}\n${tests.fails}\n</tests>
 <diff>\n${diff.slice(0, 120000)}\n</diff>
-檢查：1) 有沒有確實做到需求；2) 有沒有改壞其他功能或留下錯誤；3) 手機版面、繁體中文文字是否合理；4) 有沒有動到儲存或同步資料的格式（會影響已存的行程）；5) 版本號與 CHANGELOG 是否更新。
+檢查：${['有沒有確實做到需求', '有沒有改壞其他功能或留下錯誤', '有沒有動到使用者已存資料的格式', ...(cfg.reviewChecks || [])].map((c, i) => `${i + 1}) ${c}`).join('；')}。
 小問題（措辭、風格偏好）不要擋。只有真的會出錯、沒做到需求、或可能弄壞使用者資料時才退回。
 最後輸出一行 JSON：{"verdict":"approve"或"changes","problems":["要修的具體問題"],"dataRisk":true/false,"note":"給使用者看的一句話（繁體中文）"}`;
     const rv = await runAgent(reviewPrompt, {
@@ -106,7 +113,7 @@ try {
     const j = lastJson(rv.text) || { verdict: 'changes', problems: ['審查結果讀不到，交給人看'], dataRisk: false, note: '' };
     R.review = j; result.dataRisk = !!(j.dataRisk || dataTouched.length); result.dataFiles = dataTouched;
     if (tests.ok && j.verdict === 'approve') { result.status = 'approved'; break; }
-    feedback = [!tests.ok ? `測試沒過：\n${tests.e2eFails || ''}\n${tests.unitTail || ''}` : '', ...(j.problems || []).map(p => '- ' + p)].filter(Boolean).join('\n');
+    feedback = [!tests.ok ? `測試沒過：\n${tests.fails}` : '', ...(j.problems || []).map(p => '- ' + p)].filter(Boolean).join('\n');
     result.status = 'needs-human'; result.note = tests.ok ? '審查沒有通過' : '測試沒有通過';
   }
 } catch (e) {

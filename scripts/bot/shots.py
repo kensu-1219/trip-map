@@ -1,7 +1,8 @@
 """截圖給 PR 和通知用：python3 shots.py <網站資料夾> <輸出資料夾> [畫面清單.json]
 畫面清單（由修改的 Claude 寫在 bot-out/shots.json）：
   {"screens":[{"name":"設定視窗","steps":[{"click":"#btnSettings"},{"scroll":"[data-mact=update]"}]}]}
-  步驟只有 tab（plan/places/list/add）、click、scroll（CSS 選擇器）、wait（毫秒，≤3000）；最多 3 個畫面、每個 8 步。
+  步驟只有 click、scroll（CSS 選擇器）、wait（毫秒，≤3000）；最多 3 個畫面、每個 8 步。
+每個畫面都從頭開始：打開網站 → 跑 .github/claude-bot.json 的 shots.setup（waitFor/click/wait）→ 關掉 shots.dismiss 裡找得到的東西。
   沒有清單就只拍首頁。每個畫面輸出 <序號>_mobile.png、<序號>_desktop.png，並寫 meta.json。
 外部服務全部攔下來：地圖圖磚畫成灰格子，其他（維基、路線、天氣…）一律回空，所以每次截圖都一樣、不花錢。"""
 import os, sys, io, re, json, threading, functools, http.server
@@ -22,13 +23,15 @@ def load_plan(path):
             for st in (sc.get('steps') or [])[:8]:
                 if not isinstance(st, dict) or len(st) != 1: continue
                 k, v = next(iter(st.items()))
-                if k == 'tab' and v in ('plan', 'places', 'list', 'add'): steps.append((k, v))
-                elif k in ('click', 'scroll') and isinstance(v, str) and 0 < len(v) <= 200: steps.append((k, v))
+                if k in ('click', 'scroll') and isinstance(v, str) and 0 < len(v) <= 200: steps.append((k, v))
                 elif k == 'wait' and isinstance(v, (int, float)): steps.append((k, min(max(int(v), 0), 3000)))
             out.append({'name': str(sc.get('name') or f'畫面 {len(out) + 1}')[:30], 'steps': steps})
         return out or home
     except Exception as e:
         print('畫面清單讀不到，只拍首頁：', e); return home
+try: CFG = (json.load(open('.github/claude-bot.json', encoding='utf-8')).get('shots') or {})
+except Exception: CFG = {}
+SETUP, DISMISS = CFG.get('setup') or [], CFG.get('dismiss') or []
 PLAN = load_plan(sys.argv[3] if len(sys.argv) > 3 else '')
 META = [{'name': sc['name'], 'missing': False} for sc in PLAN]
 
@@ -60,14 +63,17 @@ with sync_playwright() as p:
             ctx = br.new_context(locale='zh-TW', **kw); ctx.route('**/*', handle)   # 每個畫面重新開始（範例行程存在 localStorage）
             pg = ctx.new_page()
             try:
-                pg.goto(BASE); pg.wait_for_selector('.welcome', timeout=15000)
-                pg.click('[data-act=sample]'); pg.wait_for_timeout(2500)
-                for sel in ['.banner [data-act=close]', '.banner .x']:
+                pg.goto(BASE); pg.wait_for_load_state('load')
+                for st in SETUP:
+                    if 'waitFor' in st: pg.wait_for_selector(st['waitFor'], timeout=15000)
+                    elif 'click' in st: pg.click(st['click'], timeout=10000)
+                    elif 'wait' in st: pg.wait_for_timeout(min(int(st['wait']), 10000))
+                for sel in DISMISS:
                     if pg.locator(sel).count(): pg.locator(sel).first.click()
                 for k, v in sc['steps']:
                     try:
                         if k == 'wait': pg.wait_for_timeout(v); continue
-                        loc = pg.locator(f'#tabs [data-tab={v}]' if k == 'tab' else v).first
+                        loc = pg.locator(v).first
                         loc.wait_for(state='attached', timeout=3000)
                         if k == 'scroll': loc.scroll_into_view_if_needed(timeout=3000)
                         else: loc.click(timeout=3000); pg.wait_for_timeout(600)

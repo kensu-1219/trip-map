@@ -1,6 +1,10 @@
 {
-  "_說明": "Claude 自動改需求的設定。allow＝可以提需求的 GitHub 帳號；改完這個檔就生效。",
-  "allow": ["kensu-1219", "anitaHey"],
+  "_說明": "Claude 自動改需求的設定。allow＝可以提需求的 GitHub 帳號；改完這個檔就生效。欄位說明見 scripts/bot/README.md。",
+  "app": "trip-map（旅遊地圖 PWA，使用者主要在手機上用）",
+  "allow": [
+    "kensu-1219",
+    "anitaHey"
+  ],
   "owner": "kensu-1219",
   "label": "claude",
   "model": "claude-sonnet-5-5",
@@ -10,5 +14,59 @@
   "maxUsdPerReview": 0.5,
   "monthlyCapUsd": 30,
   "autoMerge": true,
-  "dataFiles": ["js/sync.js", "js/core.js", "js/services.js"]
+  "deployPages": true,
+  "liveNote": "網站約 1–2 分鐘後更新，手機上打開設定 → 檢查更新就會看到",
+  "protect": [
+    ".github/",
+    "scripts/bot/",
+    "tests/fixtures/"
+  ],
+  "dataFiles": [
+    "js/sync.js",
+    "js/core.js",
+    "js/services.js"
+  ],
+  "rules": [
+    "介面文字用繁體中文，風格和現有畫面一致；手機（約 393px 寬）一定要能用。",
+    "版本號：js/app.js 的 VERSION 和 sw.js 的 VERSION 一起加一（小改加第三位，新功能加第二位），並在 CHANGELOG.md 最上面寫一段這次的更新（繁體中文、條列）。"
+  ],
+  "reviewChecks": [
+    "手機版面、繁體中文文字是否合理",
+    "有沒有動到儲存或同步資料的格式（會影響已存的行程）",
+    "版本號與 CHANGELOG 是否更新"
+  ],
+  "tests": [
+    {
+      "name": "單元測試",
+      "cmd": "node --test tests/core.test.js",
+      "agent": true
+    },
+    {
+      "name": "端對端測試",
+      "cmd": "python3 tests/e2e.py",
+      "needsChrome": true,
+      "timeoutMin": 15,
+      "failPrefix": "❌"
+    }
+  ],
+  "shots": {
+    "site": ".",
+    "setup": [
+      {
+        "waitFor": ".welcome"
+      },
+      {
+        "click": "[data-act=sample]"
+      },
+      {
+        "wait": 2500
+      }
+    ],
+    "dismiss": [
+      ".banner [data-act=close]",
+      ".banner .x"
+    ],
+    "start": "載入範例行程後的首頁",
+    "hint": "分頁按鈕是 #tabs [data-tab=plan|places|list|add]；設定是 #btnSettings；視窗裡的按鈕用 data-mact。"
+  }
 }
