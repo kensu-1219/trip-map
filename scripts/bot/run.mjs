@@ -12,6 +12,7 @@ const ev = JSON.parse(fs.readFileSync(process.env.GITHUB_EVENT_PATH, 'utf8'));
 const issue = ev.issue;
 fs.mkdirSync('bot-out', { recursive: true });
 
+const GIT = 'git -c core.fsmonitor=false -c core.hooksPath=/dev/null';
 const sh = (cmd) => { try { return execSync(cmd, { encoding: 'utf8', maxBuffer: 64 << 20 }); } catch (e) { return (e.stdout || '') + (e.stderr || ''); } };
 const extra = fs.existsSync('bot-out/comments.txt') ? fs.readFileSync('bot-out/comments.txt', 'utf8').trim() : '';
 const request = (`#${issue.number} ${issue.title}\n\n${issue.body || ''}` + (extra ? `\n\n後來的補充留言：\n${extra}` : '')).slice(0, 12000);
@@ -23,7 +24,7 @@ const FIX_RULES = `
 - 介面文字用繁體中文，風格和現有畫面一致；手機（約 393px 寬）一定要能用。
 - 不要修改 .github/、scripts/bot/、tests/fixtures/。
 - 版本號：js/app.js 的 VERSION 和 sw.js 的 VERSION 一起加一（小改加第三位，新功能加第二位），並在 CHANGELOG.md 最上面寫一段這次的更新（繁體中文、條列）。
-- 改完執行 node --test tests/core.test.js 確認通過（端對端測試會由流程另外跑）。
+- 改完執行 node --test tests/core.test.js 確認通過（這是唯一能用的指令；看差異請直接讀檔）（端對端測試會由流程另外跑）。
 - 最後一則回覆：用 2–4 句繁體中文，向提需求的人說明改了什麼、在哪裡看得到。`;
 
 async function runAgent(prompt, opts) {
@@ -35,12 +36,14 @@ async function runAgent(prompt, opts) {
 }
 
 function runTests() {
-  const unit = spawnSync('node', ['--test', 'tests/core.test.js'], { encoding: 'utf8' });
+  // 測試在拿掉 API 金鑰的環境裡跑，Claude 寫的程式讀不到金鑰
+  const env = { ...process.env }; delete env.ANTHROPIC_API_KEY;
+  const unit = spawnSync('node', ['--test', 'tests/core.test.js'], { encoding: 'utf8', env });
   const unitOut = (unit.stdout || '') + (unit.stderr || '');
   const pass = (unitOut.match(/# pass (\d+)/) || [])[1], fail = (unitOut.match(/# fail (\d+)/) || [])[1];
   let e2eOk = true, e2eSum = '（略過：沒有瀏覽器）', e2eFails = '';
   if (process.env.CHROME && fs.existsSync(process.env.CHROME)) {
-    const e = spawnSync('python3', ['tests/e2e.py'], { encoding: 'utf8', timeout: 15 * 60e3, env: process.env });
+    const e = spawnSync('python3', ['tests/e2e.py'], { encoding: 'utf8', timeout: 15 * 60e3, env });
     const out = (e.stdout || '') + (e.stderr || '');
     e2eOk = e.status === 0;
     e2eSum = (out.match(/\n(\d+\/\d+ 通過)/) || [])[1] || (e2eOk ? '通過' : '失敗（沒有跑完）');
@@ -51,20 +54,23 @@ function runTests() {
 }
 
 function currentDiff() {
-  sh('git add -N .');
-  return sh('git diff -- . ":(exclude)bot-out" ":(exclude)scripts/bot/node_modules"');
+  sh(`${GIT} add -N .`);
+  return sh(`${GIT} diff -- . ":(exclude)bot-out" ":(exclude)scripts/bot/node_modules"`);
 }
 
 const result = { issue: issue.number, author: issue.user.login, rounds: [], cost: 0, status: 'error' };
 let feedback = '';
 try {
-  for (let round = 1; round <= (cfg.maxRounds || 2) + 1; round++) {
+  const spentBefore = Number(process.env.SPENT || 0), cap = Number(process.env.CAP || cfg.monthlyCapUsd || 30);
+  const perRound = (cfg.maxUsdPerFix || 3) + (cfg.maxUsdPerReview || 0.5);
+  for (let round = 1; round <= (cfg.maxRounds || 2); round++) {
+    if (round > 1 && spentBefore + result.cost + perRound > cap) { result.note = '本月額度不夠再改一輪，交給人看'; break; }
     const prompt = round === 1
       ? `使用者的需求：\n<request>\n${request}\n</request>`
       : `你上一輪的修改還有問題，請在目前的工作目錄上繼續修正（不要重來）。\n\n原本的需求：\n<request>\n${request}\n</request>\n\n要處理的問題：\n${feedback}`;
     const fix = await runAgent(prompt, {
       cwd: process.cwd(), model: cfg.model, permissionMode: 'dontAsk', settingSources: ['project'],
-      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(node --test:*)', 'Bash(git diff:*)', 'Bash(git status:*)'],
+      allowedTools: ['Read', 'Edit', 'Write', 'Glob', 'Grep', 'Bash(node --test tests/core.test.js)'],
       maxTurns: 80, maxBudgetUsd: cfg.maxUsdPerFix || 3,
       systemPrompt: { type: 'preset', preset: 'claude_code', append: FIX_RULES },
     });
@@ -75,6 +81,8 @@ try {
     const R = { round, summary: fix.text.trim(), fixOk: fix.ok, fixStop: fix.sub, touched };
     result.rounds.push(R);
     if (!diff.trim()) { result.status = fix.ok ? 'nochange' : 'error'; result.note = fix.ok ? 'Claude 判斷不需要修改程式。' : `Claude 沒有完成（${fix.sub}）。`; break; }
+    const key = process.env.ANTHROPIC_API_KEY || '';
+    if (/sk-ant-/.test(diff) || (key && diff.includes(key))) { result.status = 'error'; result.note = '修改內容疑似含有 API 金鑰，已停止，不會發佈。'; break; }
     if (forbidden.length) { result.status = 'needs-human'; result.note = `改到了不允許自動修改的檔案：${forbidden.join('、')}`; break; }
 
     const tests = runTests(); R.tests = tests;
@@ -87,7 +95,7 @@ try {
 小問題（措辭、風格偏好）不要擋。只有真的會出錯、沒做到需求、或可能弄壞使用者資料時才退回。
 最後輸出一行 JSON：{"verdict":"approve"或"changes","problems":["要修的具體問題"],"dataRisk":true/false,"note":"給使用者看的一句話（繁體中文）"}`;
     const rv = await runAgent(reviewPrompt, {
-      cwd: process.cwd(), model: cfg.reviewModel || cfg.model, permissionMode: 'dontAsk', allowedTools: [], maxTurns: 1,
+      cwd: process.cwd(), model: cfg.reviewModel || cfg.model, permissionMode: 'dontAsk', tools: [], allowedTools: [], maxTurns: 1,
       maxBudgetUsd: cfg.maxUsdPerReview || 0.5, settingSources: [],
       systemPrompt: '你是嚴謹的程式審查者。只根據使用者提供的需求、測試結果和 diff 判斷，最後輸出指定格式的 JSON。',
     });

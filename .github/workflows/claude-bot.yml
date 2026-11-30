@@ -69,26 +69,40 @@ jobs:
           npm ci --prefix scripts/bot --no-audit --no-fund
           pip install -q playwright==1.49.1 pillow
 
+      # 先把流程程式和 git 設定存到工作區外面：Claude 改不到之後要拿 GitHub 權杖執行的程式
+      - name: 保存流程程式
+        if: steps.gate.outputs.ok == 'true'
+        run: |
+          mkdir -p "$RUNNER_TEMP/bot"
+          cp -r scripts/bot/. "$RUNNER_TEMP/bot/"
+          cp .git/config "$RUNNER_TEMP/bot/gitconfig"
+
       - name: Claude 修改、測試、審查
         if: steps.gate.outputs.ok == 'true'
         env:
           ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
           CHROME: /usr/bin/google-chrome
-        run: node scripts/bot/run.mjs
+          SPENT: ${{ steps.gate.outputs.spent }}
+          CAP: ${{ steps.gate.outputs.cap }}
+        run: node "$RUNNER_TEMP/bot/run.mjs"
 
-      - name: 截圖（改前／改後）
-        if: steps.gate.outputs.ok == 'true'
+      - name: 還原流程檔、截圖（改前／改後）
+        if: always() && steps.gate.outputs.ok == 'true'
         env:
           CHROME: /usr/bin/google-chrome
         run: |
-          git worktree add -f /tmp/before HEAD
-          python3 scripts/bot/shots.py /tmp/before bot-out/before || true
-          python3 scripts/bot/shots.py . bot-out/after || true
+          cp "$RUNNER_TEMP/bot/gitconfig" .git/config
+          rm -rf .git/hooks
+          git config core.hooksPath /dev/null
+          git checkout HEAD -- .github scripts/bot tests/fixtures
+          git worktree add -f /tmp/before HEAD || true
+          python3 "$RUNNER_TEMP/bot/shots.py" /tmp/before bot-out/before || true
+          python3 "$RUNNER_TEMP/bot/shots.py" . bot-out/after || true
 
       - name: 開 PR、合併、回報
-        if: steps.gate.outputs.ok == 'true'
+        if: always() && steps.gate.outputs.ok == 'true'
         env:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
           AUTHOR: ${{ github.event.issue.user.login }}
-        run: bash scripts/bot/publish.sh
+        run: bash "$RUNNER_TEMP/bot/publish.sh"

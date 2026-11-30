@@ -9,7 +9,7 @@ SUMMARY=$(jq -r '.rounds[-1].summary // ""' $R)
 MONTH=$(TZ=Asia/Taipei date +%Y-%m)
 RUN_URL="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
 PUSH_URL="${BOT_PUSH_URL:-https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git}"
-git config user.name "claude-bot"; git config user.email "claude-bot@users.noreply.github.com"
+git config core.hooksPath /dev/null; git config user.name "claude-bot"; git config user.email "claude-bot@users.noreply.github.com"
 
 # ---- 記帳＋截圖放到 bot-screens 分支（不影響網站）----
 SHOTS_DIR="$(mktemp -d)/screens"
@@ -77,6 +77,10 @@ $COSTLINE [流程紀錄]($RUN_URL)
 Closes #$N"
 PR_URL=$(gh pr create --repo "$REPO" --base main --head "$BR" --title "Claude：$TITLE" --body "$BODY")
 echo "PR: $PR_URL"
+if [ -z "$PR_URL" ]; then
+  gh issue comment "$N" --repo "$REPO" --body "❌ 改好了但開不了 PR（請確認 Settings → Actions → General 勾選 Allow GitHub Actions to create and approve pull requests）。分支：$BR，紀錄：$RUN_URL
+$MENTION"; exit 1
+fi
 
 AUTO=$(jq -r .autoMerge .github/claude-bot.json)
 if [ "$STATUS" = "approved" ] && [ "$AUTO" = "true" ]; then

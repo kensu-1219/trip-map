@@ -158,12 +158,15 @@ python3 tests/e2e.py               # 約 160 項端對端測試（模擬外部�
 - 還原：打開那次的 PR → Revert → Merge。
 - Issue 是公開的：**不要寫訂位代號、地址、電話**。
 - 補充需求：在 Issue 留言，再把 `claude` 標籤拿掉重新加上。
+- 一次只處理一個需求；同時排隊太多時，中間的可能被 GitHub 略過（沒收到「🤖 收到」留言），把標籤拿掉重加即可。
+- 每月上限是「開始前檢查」：單次最多約 US$7（2 輪）；真正的硬上限請在 Anthropic Console 幫這把金鑰的 workspace 設花費上限。
 
 一次性設定（擁有者）：
 1. Anthropic Console 建 API 金鑰（建議獨立 workspace 並設每月花費上限）。
 2. Repo → Settings → Secrets and variables → Actions → New repository secret：`ANTHROPIC_API_KEY`。
 3. Repo → Settings → Actions → General → Workflow permissions：Read and write，並勾選 Allow GitHub Actions to create and approve pull requests。
-4. Issues → Labels 建立 `claude` 標籤。
+4. Issues → Labels 建立 `claude` 標籤（已建立）。
+5. 其他提需求的人：Settings → Collaborators 邀請為協作者（才能重加標籤、按 Merge），並把帳號加到 `.github/claude-bot.json` 的 `allow`。
 
 程式：`.github/workflows/claude-bot.yml`、`scripts/bot/`（gate 檢查權限與額度、run 修改＋測試＋審查、shots 截圖、publish 開 PR／合併／回報）。
 
