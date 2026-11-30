@@ -168,6 +168,8 @@ python3 tests/e2e.py               # 約 160 項端對端測試（模擬外部�
 4. Issues → Labels 建立 `claude` 標籤（已建立）。
 5. 其他提需求的人：Settings → Collaborators 邀請為協作者（才能重加標籤、按 Merge），並把帳號加到 `.github/claude-bot.json` 的 `allow`。
 
+要裝到其他工具：見 `scripts/bot/kit/README.md`（claude-bot-kit 的正本就在這裡）。
+
 程式：`.github/workflows/claude-bot.yml`、`scripts/bot/`（gate 檢查權限與額度、run 修改＋測試＋審查、shots 截圖、publish 開 PR／合併／回報）。
 
 ## 去程／回程機場

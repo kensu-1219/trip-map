@@ -1,0 +1,23 @@
+name: 🤖 請 Claude 修改
+description: 寫下想改的地方，Claude 會自動修改、測試、審查，通過後自動上線
+title: "[需求] "
+labels: ["claude"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        **這個頁面是公開的**：不要寫密碼、地址、電話等私人資料。
+        只有允許名單上的帳號送出的需求才會被處理。大約 5–15 分鐘後，你會收到「已上線」或「需要看一下」的通知。
+  - type: textarea
+    id: what
+    attributes:
+      label: 想改什麼？
+      description: 在哪個畫面、現在怎樣、希望變怎樣。越具體越好。
+      placeholder: 例：首頁的按鈕在手機上太小，點不到，希望放大一點。
+    validations:
+      required: true
+  - type: textarea
+    id: extra
+    attributes:
+      label: 補充（選填）
+      description: 可以直接貼截圖。

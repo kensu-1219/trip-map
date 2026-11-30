@@ -1,0 +1,25 @@
+{
+  "_說明": "Claude 自動改需求的設定。欄位說明見 scripts/bot/README.md。【】裡的都要改。",
+  "app": "【工具名稱（一句話描述，例如：記帳 PWA，主要在手機上用）】",
+  "allow": ["kensu-1219"],
+  "owner": "kensu-1219",
+  "label": "claude",
+  "model": "claude-sonnet-5-5",
+  "reviewModel": "claude-sonnet-5-5",
+  "maxRounds": 2,
+  "maxUsdPerFix": 3,
+  "maxUsdPerReview": 0.5,
+  "monthlyCapUsd": 30,
+  "autoMerge": true,
+  "deployPages": true,
+  "liveNote": "網站約 1–2 分鐘後更新",
+  "protect": [".github/", "scripts/bot/"],
+  "dataFiles": [],
+  "rules": [
+    "介面文字用繁體中文，風格和現有畫面一致；手機（約 393px 寬）一定要能用。",
+    "在 CHANGELOG.md 最上面寫一段這次的更新（繁體中文、條列）；有版本號的話一起加一。"
+  ],
+  "reviewChecks": ["手機版面、繁體中文文字是否合理", "CHANGELOG 是否更新"],
+  "tests": [],
+  "shots": { "site": ".", "setup": [{ "wait": 1500 }], "dismiss": [], "start": "首頁", "hint": "" }
+}
