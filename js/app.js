@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.25.4';
+  const VERSION = '1.25.5';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2124,7 +2124,9 @@
   }
   function settingsModal() {
     const s = settings(), t = trip();
+    const nPl = t.places.length, nIn = t.places.filter((p) => p.day > 0).length;
     openModal('<h3>設定</h3>' +
+      '<div id="sSummary" class="muted" style="font-size:13px;margin:4px 0 -4px">' + (t.days | 0) + ' 天 · ' + nPl + ' 個地點 · 已排入 ' + nIn + ' 個</div>' +
       '<label class="lbl">旅程名稱</label><div class="row gap"><input id="sName" value="' + esc(t.name) + '" class="grow"></div>' +
       '<label class="lbl">' + I('theme') + ' 這趟旅程的主題風格（點一下預覽）</label>' + themePicker(t.theme || 'auto') +
       '<label class="lbl">' + I('money') + ' 花費幣別（顯示用，例如 ¥、JPY、NT$）</label><input id="sCur" value="' + esc(t.currency || '') + '" maxlength="5" placeholder="¥" style="width:120px">' +
