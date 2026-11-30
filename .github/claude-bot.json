@@ -19,7 +19,8 @@
   "protect": [
     ".github/",
     "scripts/bot/",
-    "tests/fixtures/"
+    "tests/fixtures/",
+    "js/wish.js"
   ],
   "dataFiles": [
     "js/sync.js",
