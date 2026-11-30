@@ -1,6 +1,6 @@
 {
   "_說明": "Claude 自動改需求的設定。allow＝可以提需求的 GitHub 帳號；改完這個檔就生效。",
-  "allow": ["kensu-1219"],
+  "allow": ["kensu-1219", "anitaHey"],
   "owner": "kensu-1219",
   "label": "claude",
   "model": "claude-sonnet-5-5",
