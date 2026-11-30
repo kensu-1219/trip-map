@@ -93,15 +93,20 @@ jobs:
         if: always() && steps.gate.outputs.ok == 'true'
         env:
           CHROME: /usr/bin/google-chrome
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
         run: |
           cp "$RUNNER_TEMP/bot/gitconfig" .git/config
           rm -rf .git/hooks
           git config core.hooksPath /dev/null
-          git checkout HEAD -- .github scripts/bot
-          jq -r '.protect[]?' "$RUNNER_TEMP/bot/claude-bot.json" | while IFS= read -r p; do git checkout HEAD -- "$p" 2>/dev/null || true; done
+          restore() { git reset -q -- "$1" 2>/dev/null; git checkout HEAD -- "$1" 2>/dev/null; git clean -fdq -- "$1" 2>/dev/null; true; }
+          restore .github; restore scripts/bot
+          jq -r '.protect[]?' "$RUNNER_TEMP/bot/claude-bot.json" | while IFS= read -r p; do restore "$p"; done
+          [ "$(jq -r '.shots // empty' .github/claude-bot.json)" ] || { echo "沒有設定截圖"; exit 0; }
+          SITE=$(jq -r '.shots.site // "."' .github/claude-bot.json)
           git worktree add -f /tmp/before HEAD || true
-          python3 "$RUNNER_TEMP/bot/shots.py" /tmp/before bot-out/before bot-out/shots.json || true
-          python3 "$RUNNER_TEMP/bot/shots.py" . bot-out/after bot-out/shots.json || true
+          python3 "$RUNNER_TEMP/bot/shots.py" "/tmp/before/$SITE" bot-out/before bot-out/shots.json || true
+          python3 "$RUNNER_TEMP/bot/shots.py" "./$SITE" bot-out/after bot-out/shots.json || true
 
       - name: 開 PR、合併、回報
         if: always() && steps.gate.outputs.ok == 'true'
@@ -109,4 +114,10 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           N: ${{ github.event.issue.number }}
           AUTHOR: ${{ github.event.issue.user.login }}
-        run: bash "$RUNNER_TEMP/bot/publish.sh"
+          BASE: ${{ github.event.repository.default_branch }}
+          # 不用 Claude 那一步可能改過的家目錄設定（~/.gitconfig、gh 設定）
+          GIT_CONFIG_GLOBAL: /dev/null
+          GIT_CONFIG_NOSYSTEM: '1'
+        run: |
+          export HOME="$(mktemp -d)" GH_CONFIG_DIR="$(mktemp -d)"
+          bash "$RUNNER_TEMP/bot/publish.sh"

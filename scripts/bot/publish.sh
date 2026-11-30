@@ -87,7 +87,7 @@ $REVIEW
 $COSTLINE [流程紀錄]($RUN_URL)
 
 Closes #$N"
-PR_URL=$(gh pr create --repo "$REPO" --base main --head "$BR" --title "Claude：$TITLE" --body "$BODY")
+PR_URL=$(gh pr create --repo "$REPO" --base "${BASE:-main}" --head "$BR" --title "Claude：$TITLE" --body "$BODY")
 echo "PR: $PR_URL"
 if [ -z "$PR_URL" ]; then
   gh issue comment "$N" --repo "$REPO" --body "❌ 改好了但開不了 PR（請確認 Settings → Actions → General 勾選 Allow GitHub Actions to create and approve pull requests）。分支：$BR，紀錄：$RUN_URL

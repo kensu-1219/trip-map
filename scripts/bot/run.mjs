@@ -18,7 +18,7 @@ const extra = fs.existsSync('bot-out/comments.txt') ? fs.readFileSync('bot-out/c
 const request = (`#${issue.number} ${issue.title}\n\n${issue.body || ''}` + (extra ? `\n\n後來的補充留言：\n${extra}` : '')).slice(0, 12000);
 
 const APP = cfg.app || process.env.GITHUB_REPOSITORY;
-const PROTECT = cfg.protect || ['.github/', 'scripts/bot/'];
+const PROTECT = [...new Set(['.github/', 'scripts/bot/', ...(cfg.protect || [])])];
 const TESTS = cfg.tests || [];
 const AGENT_TEST = TESTS.find(t => t.agent);
 const SH = cfg.shots;
@@ -49,7 +49,8 @@ function runTests() {
   const res = [];
   for (const t of TESTS) {
     if (t.needsChrome && !(process.env.CHROME && fs.existsSync(process.env.CHROME))) { res.push({ name: t.name, ok: true, sum: '略過（沒有瀏覽器）', fails: '' }); continue; }
-    const r = spawnSync('bash', ['-c', t.cmd], { encoding: 'utf8', env, timeout: (t.timeoutMin || 10) * 60e3, maxBuffer: 64 << 20 });
+    // setsid：測試自己開的背景程式之後整組清掉，不會留到拿 GitHub 權杖的步驟
+    const r = spawnSync('setsid', ['bash', '-c', `${t.cmd}\ns=$?; for p in $(pgrep -g $$); do [ "$p" != $$ ] && kill -9 "$p" 2>/dev/null; done; exit $s`], { encoding: 'utf8', env, timeout: (t.timeoutMin || 10) * 60e3, maxBuffer: 64 << 20 });
     const out = (r.stdout || '') + (r.stderr || ''), ok = r.status === 0;
     const np = out.match(/# pass (\d+)/), nf = out.match(/# fail (\d+)/), frac = out.match(/(\d+\/\d+ 通過)/);
     const sum = np ? `${np[1]} 通過、${nf ? nf[1] : 0} 失敗` : frac ? frac[1] : (ok ? '通過' : '失敗');
@@ -112,7 +113,10 @@ try {
     result.cost += rv.cost;
     const j = lastJson(rv.text) || { verdict: 'changes', problems: ['審查結果讀不到，交給人看'], dataRisk: false, note: '' };
     R.review = j; result.dataRisk = !!(j.dataRisk || dataTouched.length); result.dataFiles = dataTouched;
-    if (tests.ok && j.verdict === 'approve') { result.status = 'approved'; break; }
+    if (tests.ok && j.verdict === 'approve') {
+      if (!TESTS.length) { result.status = 'needs-human'; result.note = '審查通過，但這個專案沒有設定測試，請人確認後再合併'; break; }
+      result.status = 'approved'; break;
+    }
     feedback = [!tests.ok ? `測試沒過：\n${tests.fails}` : '', ...(j.problems || []).map(p => '- ' + p)].filter(Boolean).join('\n');
     result.status = 'needs-human'; result.note = tests.ok ? '審查沒有通過' : '測試沒有通過';
   }
