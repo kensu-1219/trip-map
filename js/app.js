@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.26.0';
+  const VERSION = '1.26.1';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2135,7 +2135,7 @@
       '<div class="chips wish-kinds">' + WISH_KINDS.map(([k, l]) => '<button class="chip' + (kind === k ? ' on' : '') + '" data-act="wishKind" data-k="' + k + '">' + l + '</button>').join('') + '</div>' +
       '<label class="lbl">一句話說明</label><input id="wTitle" maxlength="80" placeholder="' + (kind === 'bug' ? '例：按「從清單加入」沒反應' : kind === 'look' ? '例：深色主題的按鈕看不清楚' : '例：每天的行程可以匯出成圖片') + '" value="' + esc(S.ui.wishTitle || '') + '">' +
       '<label class="lbl">詳細一點（在哪個畫面、現在怎樣、希望怎樣）</label><textarea id="wWhat" rows="4" maxlength="3000">' + esc(S.ui.wishWhat || '') + '</textarea>' +
-      '<p class="muted small">' + I('warn') + ' 需求會公開在 GitHub，不要寫訂位代號、地址、電話。</p>' +
+      '<p class="muted small">' + I('warn') + ' 需求會公開在 GitHub，不要寫訂位代號、地址、電話。這裡只收文字；需要看圖才說得清楚的，請直接拿截圖找 Ken。</p>' +
       '<button class="btn primary block" data-act="wishSend">' + I('wish') + (a ? ' 送出' : ' 到 GitHub 送出') + '</button>' +
       '<div class="sec-row" style="margin-top:18px">' + sec('// Recent · 最近的許願') + '<button class="btn sm" data-act="wishRefresh">' + I('undo') + ' 重新整理</button></div>' +
       '<div id="wishList"><div class="muted small">讀取中…</div></div>';
