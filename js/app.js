@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.25.6';
+  const VERSION = '1.25.7';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -909,7 +909,7 @@
       '<button class="icon-btn sm" data-act="edit" data-id="' + p.id + '">' + I('edit') + '</button></div>').join('');
     if (!list.length) h += '<div class="empty">找不到符合' + (q ? '「' + esc(S.ui.search.trim()) + '」' : '') + '的地點。</div>';
     if (list.length > shown.length) h +='<div class="muted center">還有 ' + (list.length - shown.length) + ' 個，請用上方篩選</div>';
-    h += '<button class="btn danger block" data-act="clearPlaces">' + I('trash') + ' 刪除全部地點</button>';
+    h += '<div class="center"><button class="clear-link" data-act="clearPlaces">刪除全部地點</button></div>';
     return h;
   }
 
