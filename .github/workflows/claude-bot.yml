@@ -68,6 +68,7 @@ jobs:
         run: |
           npm ci --prefix scripts/bot --no-audit --no-fund
           pip install -q playwright==1.49.1 pillow
+          sudo apt-get install -y -qq fonts-noto-cjk >/dev/null   # 截圖的中文字型（沒有會變方框）
 
       # 先把流程程式和 git 設定存到工作區外面：Claude 改不到之後要拿 GitHub 權杖執行的程式
       - name: 保存流程程式
