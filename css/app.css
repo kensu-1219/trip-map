@@ -892,3 +892,25 @@ html .chip.dchip.on, html[data-style] .chip.dchip.on, html[data-theme] .chip.dch
 .modal .field input { min-width: 0; max-width: 100%; }
 #eHours { width: 100%; box-sizing: border-box; }
 .route-bar .chips.daychips .chip { height: 42px; }
+
+/* ---------- 許願給 Claude ---------- */
+.wish-lead { margin: 2px 0 8px; }
+.wish-who { display: flex; align-items: center; gap: 6px; flex-wrap: wrap; font-size: 13px; color: var(--ink-soft); margin: 4px 0 6px; }
+.wish-who .ic { width: 16px; height: 16px; color: var(--pri); }
+.wish-who .linkbtn { margin-left: auto; }
+.wish-kinds { flex-wrap: wrap; padding: 8px 0 2px; }
+.wish-kinds .chip::before { display: none; }
+#wWhat { width: 100%; box-sizing: border-box; font-size: 16px; }
+#wTitle { width: 100%; box-sizing: border-box; font-size: 16px; }
+.wish-item { padding: 10px 12px; margin: 8px 0; border: 1px solid var(--line); border-left: 4px solid var(--wc, var(--line)); border-radius: 12px; background: var(--card); }
+.wish-item b { font-size: 14px; line-height: 1.35; }
+.wish-st { flex: none; padding: 2px 8px; border-radius: 999px; font-size: 11px; font-weight: 700; color: #fff; background: var(--wc, var(--muted)); white-space: nowrap; }
+.wish-acts { margin-top: 4px; gap: 14px; flex-wrap: wrap; }
+.wish-item.st-done { --wc: #2f9e5b; }
+.wish-item.st-working, .wish-item.st-queued { --wc: #d98b1c; }
+.wish-item.st-check, .wish-item.st-nochange { --wc: #3a7bd5; }
+.wish-item.st-fail { --wc: #d64545; }
+.wish-item.st-paused { --wc: #888; }
+.wish-steps li { margin-bottom: 6px; }
+.wish-steps code { font-family: var(--mono); background: var(--soft); padding: 0 4px; border-radius: 4px; }
+html[data-theme="nier"] .wish-item, html[data-theme="nier"] .wish-st { border-radius: 0; }

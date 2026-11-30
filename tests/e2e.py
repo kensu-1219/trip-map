@@ -39,6 +39,7 @@ SPEED = {'routed-foot': 1.3, 'routed-bike': 4.0, 'routed-car': 8.0}
 
 OFM = {'mode': 'ok'}
 
+GH_ISSUES = []
 def handle(route):
     url = route.request.url
     if 'tile.openstreetmap.org' in url or 'cartocdn' in url:
@@ -122,6 +123,28 @@ def handle(route):
         d = parse_qs(urlparse(url).query).get('start_date', ['2026-01-01'])[0]
         body = {'daily': {'time': [d], 'weather_code': [61], 'temperature_2m_max': [14.2], 'temperature_2m_min': [7.8], 'precipitation_probability_max': [70]}}
         return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(body))
+    if 'api.github.com' in url:
+        # 許願：模擬 GitHub API（不會真的開 issue）
+        calls['github'] = calls.get('github', 0) + 1
+        H = {'Access-Control-Allow-Origin': '*', 'Access-Control-Allow-Headers': '*', 'Access-Control-Allow-Methods': '*'}
+        m = route.request.method
+        if m == 'OPTIONS': return route.fulfill(status=204, headers=H)
+        auth = route.request.headers.get('authorization', '')
+        jr = lambda code, obj: route.fulfill(status=code, content_type='application/json', headers=H, body=json.dumps(obj))
+        if url.endswith('/user'):
+            return jr(200, {'login': 'anitaHey'}) if 'ghp_good' in auth else jr(401, {'message': 'Bad credentials'})
+        if '/contents/.github/claude-bot.json' in url:
+            import base64
+            return jr(200, {'content': base64.b64encode(json.dumps({'allow': ['kensu-1219', 'anitaHey']}).encode()).decode()})
+        if m == 'POST' and url.endswith('/issues'):
+            b = json.loads(route.request.post_data or '{}')
+            GH_ISSUES.insert(0, {'number': 100 + len(GH_ISSUES), 'title': b['title'], 'body': b['body'], 'labels': b['labels'], 'user': {'login': 'anitaHey'}, 'html_url': 'https://github.com/x/1', 'state': 'open', 'comments': 0, 'created_at': '2026-11-30T09:00:00Z'})
+            return jr(201, GH_ISSUES[0])
+        if '/issues?' in url:
+            return jr(200, GH_ISSUES + [{'number': 9, 'title': '[需求] 舊的需求', 'user': {'login': 'kensu-1219'}, 'html_url': 'https://github.com/x/9', 'state': 'closed', 'comments': 3, 'created_at': '2026-11-29T09:00:00Z', 'updated_at': '2099-01-01T00:00:00Z'}])
+        if '/issues/9/comments' in url:
+            return jr(200, [{'body': '🤖 收到，開始處理', 'user': {'type': 'Bot'}, 'created_at': '2026-11-29T09:01:00Z'}, {'body': '✅ 已上線（網站約 1–2 分鐘後更新）', 'user': {'type': 'Bot'}, 'created_at': '2026-11-29T09:10:00Z'}, {'body': '❌ 假的', 'user': {'type': 'User'}, 'created_at': '2026-11-29T09:20:00Z'}])
+        return jr(200, [])
     if 'tiles.openfreemap.org' in url:
         calls['ofm'] = calls.get('ofm', 0) + 1
         if OFM['mode'] == 'fail':
@@ -373,6 +396,23 @@ with sync_playwright() as p:
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
     check('設定裡有「檢查更新並重新整理」', page2.locator('[data-mact=update]').count() == 1)
     page2.click('[data-mact=close]')
+    # 許願給 Claude
+    page2.click('#tabs button[data-tab=list]'); page2.click('[data-act=listSeg][data-k=wish]'); page2.wait_for_timeout(800)
+    check('清單有「許願」分頁、列出最近需求與狀態', '已上線' in page2.inner_text('#wishList') and '舊的需求' in page2.inner_text('#wishList'))
+    page2.click('[data-act=wishToken]'); page2.wait_for_selector('#wTok')
+    check('連結 GitHub 的鑰匙網址預先勾好權限', 'scopes=public_repo' in (page2.locator('#modal a[href*="tokens/new"]').get_attribute('href') or ''))
+    page2.fill('#wTok', 'ghp_badbadbadbadbadbadbadbad'); page2.click('[data-mact=ok]'); page2.wait_for_timeout(500)
+    check('錯的鑰匙會說明原因', '不認得' in page2.inner_text('#wTokMsg'))
+    page2.fill('#wTok', 'ghp_goodgoodgoodgoodgoodgood'); page2.click('[data-mact=ok]'); page2.wait_for_timeout(700)
+    check('連結成功顯示帳號', 'anitaHey' in page2.inner_text('#tabBody'))
+    check('鑰匙不在行程資料、不進備份', 'ghp_' not in page2.evaluate("localStorage.getItem('tripmap.v1')||''") and 'ghp_' not in page2.evaluate("JSON.stringify(TripApp.S.data)"))
+    page2.click('[data-act=wishKind][data-k=bug]'); page2.fill('#wTitle', '按從清單加入沒反應'); page2.fill('#wWhat', '第 2 天按了之後沒有跳出清單')
+    page2.click('[data-act=wishSend]'); page2.wait_for_timeout(900)
+    iss = page2.evaluate("1") and GH_ISSUES[0] if GH_ISSUES else {}
+    check('在 App 裡送出 → 開了帶 claude 標籤的需求', iss.get('title') == '[需求] 按從清單加入沒反應' and iss.get('labels') == ['claude'] and '【有東西壞了】' in iss.get('body', '') and '### 想改什麼？' in iss.get('body', ''), str(iss.get('title')))
+    check('送出後清單出現這則（排隊中）', '按從清單加入沒反應' in page2.inner_text('#wishList') and '排隊中' in page2.inner_text('#wishList'))
+    page2.screenshot(path=f'{OUT}/43_wish.png')
+    page2.click('#tabs button[data-tab=plan]')
     # 外部一鍵加入（iOS 捷徑／書籤按鈕會開 ?add=）
     import urllib.parse as _up
     page3 = page2.context.new_page()  # 另一個分頁：模擬書籤按鈕開新分頁
@@ -589,7 +629,7 @@ with sync_playwright() as p:
     vp.screenshot(path=f'{OUT}/20_places_filter.png')
     # 清單：沒有行李
     vp.click('#tabs button[data-tab=list]'); vp.wait_for_timeout(150)
-    check('清單只剩預訂、分帳（行李拿掉）', vp.locator('[data-act=listSeg]').count() == 2 and '行李' not in vp.inner_text('.segbar'))
+    check('清單是預訂、分帳、許願（行李拿掉）', vp.locator('[data-act=listSeg]').count() == 3 and '行李' not in vp.inner_text('.segbar'))
     # 主題切換（每趟旅程）
     vp.click('#btnSettings'); vp.click('.themeopt[data-theme=neon]'); vp.wait_for_timeout(150)
     check('主題預覽即時套用', vp.evaluate('document.documentElement.dataset.theme') == 'neon')

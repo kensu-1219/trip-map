@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.25.7';
+  const VERSION = '1.26.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1396,10 +1396,10 @@
   };
   function renderList() {
     const t = trip();
-    const seg = S.ui.listSeg === 'split' ? 'split' : 'book';
-    const bar = '<div class="segbar">' + [['book', I('ticket') + ' 預訂 ' + (t.bookings.length || '')], ['split', I('users') + ' 分帳']]
+    const seg = ['split', 'wish'].includes(S.ui.listSeg) ? S.ui.listSeg : 'book';
+    const bar = '<div class="segbar">' + [['book', I('ticket') + ' 預訂 ' + (t.bookings.length || '')], ['split', I('users') + ' 分帳'], ['wish', I('wish') + ' 許願']]
       .map(([k, l]) => '<button class="' + (seg === k ? 'on' : '') + '" data-act="listSeg" data-k="' + k + '">' + l + '</button>').join('') + '</div>';
-    return bar + (seg === 'book' ? renderBookings() : renderSplit());
+    return bar + (seg === 'book' ? renderBookings() : seg === 'split' ? renderSplit() : renderWish());
   }
   function renderPack() {
     const t = trip();
@@ -2122,11 +2122,124 @@
       else if (manual) { toast('已是最新版 ' + VERSION + '，重新整理畫面', 2500); setTimeout(() => location.reload(), 800); }
     } catch (e) { if (manual) toast('連不到伺服器，稍後再試', 4000); }
   }
+  /* ---------- 許願給 Claude（寫需求 → GitHub issue → 自動修改上線） ---------- */
+  const W = () => window.TripWish;
+  const WISH_KINDS = [['feat', '想要新功能'], ['bug', '有東西壞了'], ['look', '看起來怪怪的']];
+  function renderWish() {
+    const a = W().load();
+    const kind = S.ui.wishKind || 'feat';
+    let h = sec('// Wish · 許願給 Claude') +
+      '<p class="muted small wish-lead">寫下想改的地方，Claude 會自動修改、測試、審查，通過後約 10 分鐘上線。</p>' +
+      (a ? '<div class="wish-who">' + I('check') + ' 以 <b>' + esc(a.login) + '</b> 送出' + (a.allowed === false ? ' <b class="warn">（這個帳號不在允許名單，需求不會被處理）</b>' : '') + '<button class="linkbtn" data-act="wishToken">更換</button></div>'
+        : '<button class="opt-row" data-act="wishToken"><span class="opt-ic">' + I('lock') + '</span><span class="opt-t"><b>第一次用：連結 GitHub（約 2 分鐘）</b><small>連好之後在這裡寫完按送出就好；沒連也能送，會跳到 GitHub 再按一次送出</small></span><span class="opt-go">' + I('next') + '</span></button>') +
+      '<div class="chips wish-kinds">' + WISH_KINDS.map(([k, l]) => '<button class="chip' + (kind === k ? ' on' : '') + '" data-act="wishKind" data-k="' + k + '">' + l + '</button>').join('') + '</div>' +
+      '<label class="lbl">一句話說明</label><input id="wTitle" maxlength="80" placeholder="' + (kind === 'bug' ? '例：按「從清單加入」沒反應' : kind === 'look' ? '例：深色主題的按鈕看不清楚' : '例：每天的行程可以匯出成圖片') + '" value="' + esc(S.ui.wishTitle || '') + '">' +
+      '<label class="lbl">詳細一點（在哪個畫面、現在怎樣、希望怎樣）</label><textarea id="wWhat" rows="4" maxlength="3000">' + esc(S.ui.wishWhat || '') + '</textarea>' +
+      '<p class="muted small">' + I('warn') + ' 需求會公開在 GitHub，不要寫訂位代號、地址、電話。</p>' +
+      '<button class="btn primary block" data-act="wishSend">' + I('wish') + (a ? ' 送出' : ' 到 GitHub 送出') + '</button>' +
+      '<div class="sec-row" style="margin-top:18px">' + sec('// Recent · 最近的許願') + '<button class="btn sm" data-act="wishRefresh">' + I('undo') + ' 重新整理</button></div>' +
+      '<div id="wishList"><div class="muted small">讀取中…</div></div>';
+    // 面板常常重畫：45 秒內查過就沿用結果，不重打 GitHub（沒連結時每小時只能查 60 次）
+    const c = S.ui.wishCache;
+    if (c && Date.now() - c.at < 45000) setTimeout(() => drawWishList(c.items), 0); else setTimeout(loadWishList, 0);
+    return h;
+  }
+  let wishPoll = null;
+  async function loadWishList() {
+    const box = $('#wishList'); if (!box) return;
+    clearTimeout(wishPoll);
+    let items;
+    try { items = await W().list(8); } catch (e) {
+      box.innerHTML = '<div class="muted small">讀不到（' + esc(e.status === 403 || e.status === 429 ? 'GitHub 暫時限制查詢次數，等一下再按重新整理；連結 GitHub 後就不會' : e.message) + '）</div>'; return;
+    }
+    S.ui.wishCache = { at: Date.now(), items };
+    drawWishList(items);
+  }
+  function drawWishList(items) {
+    if (!$('#wishList')) return;
+    clearTimeout(wishPoll);
+    // 剛按「再試一次」的：在機器人回「收到」前先顯示排隊中
+    const loc = S.ui.wishLocal || {};
+    items = items.map((x) => (loc[x.number] && Date.parse(x.st.at || 0) < loc[x.number] ? { ...x, st: { key: 'queued', label: '排隊中', at: new Date(loc[x.number]).toISOString(), text: '' } } : x));
+    const ago = (iso) => { const m = Math.round((Date.now() - Date.parse(iso)) / 60000); return m < 1 ? '剛剛' : m < 60 ? m + ' 分鐘前' : m < 1440 ? Math.round(m / 60) + ' 小時前' : Math.round(m / 1440) + ' 天前'; };
+    $('#wishList').innerHTML = items.length ? items.map((x) => '<div class="wish-item st-' + x.st.key + '">' +
+      '<div class="row gap"><span class="wish-st">' + x.st.label + '</span><b class="grow">' + esc(x.title) + '</b></div>' +
+      '<div class="muted small">' + esc(x.by || '') + ' · ' + ago(x.created) + (x.st.text ? ' · ' + esc(x.st.text) : '') + '</div>' +
+      '<div class="row gap wish-acts"><a class="linkbtn" href="' + esc(x.url) + '" target="_blank" rel="noopener">' + I('ext') + ' 詳情</a>' +
+      (x.st.key === 'done' && x.st.at && Date.now() - Date.parse(x.st.at) < 86400e3 ? '<button class="linkbtn" data-act="wishUpdate">' + I('download') + ' 更新 App 看看</button>' : '') +
+      (['check', 'fail', 'nochange'].includes(x.st.key) && W().load() ? '<button class="linkbtn" data-act="wishRetry" data-n="' + x.number + '">' + I('edit') + ' 補充說明再試一次</button>' : '') + '</div></div>').join('')
+      : '<div class="empty sm">還沒有許願</div>';
+    // 有在處理的就每 30 秒自己更新
+    if (items.limited) $('#wishList').insertAdjacentHTML('beforeend', '<div class="muted small">GitHub 暫時限制查詢次數，部分狀態看不到；連結 GitHub 後就不會。</div>');
+    const busy = items.some((x) => ['queued', 'working'].includes(x.st.key) && Date.now() - Date.parse(x.st.at || x.created) < 3 * 3600e3);
+    if (busy && !items.limited) wishPoll = setTimeout(function tick() { if (!$('#wishList')) return; if (document.visibilityState === 'visible') loadWishList(); else wishPoll = setTimeout(tick, 90000); }, W().load() ? 60000 : 120000);
+  }
+  function wishTokenModal() {
+    const a = W().load();
+    openModal('<h3>連結 GitHub</h3>' +
+      '<ol class="help wish-steps">' +
+      '<li>手機瀏覽器先登入 GitHub（帳號要在允許名單裡）。</li>' +
+      '<li>按下面「產生鑰匙」，頁面已經幫你勾好權限、填好名稱。</li>' +
+      '<li><b>Expiration</b> 選 <b>No expiration</b>（或 1 年），拉到最下面按綠色 <b>Generate token</b>。</li>' +
+      '<li>複製 <code>ghp_</code> 開頭那一串，回來貼在這裡。</li></ol>' +
+      '<a class="btn block" href="' + W().TOKEN_URL + '" target="_blank" rel="noopener">' + I('ext') + ' 產生鑰匙（開 GitHub）</a>' +
+      '<label class="lbl">貼上鑰匙</label><input id="wTok" type="password" autocomplete="off" placeholder="ghp_…">' +
+      '<p class="muted small">鑰匙只存在這支手機，不會放進行程、備份或同步；權限只能開需求、留言。</p><div id="wTokMsg" class="small"></div>' +
+      '<div class="row gap">' + (a ? '<button class="btn danger" data-mact="forget">移除鑰匙</button>' : '') + '<span class="grow"></span><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">連結</button></div>', {
+      ok: async () => {
+        const msg = $('#wTokMsg'); msg.textContent = '確認中…';
+        try {
+          const r = await W().verify($('#wTok').value);
+          W().store(r);
+          if (!r.allowed) { msg.innerHTML = '<b class="warn">已連結 ' + esc(r.login) + '，但這個帳號不在允許名單，送出的需求不會被處理。請 Ken 把它加進名單。</b>'; return; }
+          closeModal(); toast('已連結 ' + r.login); renderPanel(true);
+        } catch (e) { msg.innerHTML = '<b class="warn">' + esc(e.message) + '</b>'; }
+      },
+      forget: () => { W().store(null); closeModal(); toast('已移除這支手機上的 GitHub 鑰匙'); renderPanel(true); },
+    });
+  }
+  async function wishSend() {
+    const title = ($('#wTitle').value || '').trim(), what = ($('#wWhat').value || '').trim();
+    if (title.length < 2) { toast('先寫一句話說明'); $('#wTitle').focus(); return; }
+    const kind = (WISH_KINDS.find((k) => k[0] === (S.ui.wishKind || 'feat')) || WISH_KINDS[0])[1];
+    const full = '【' + kind + '】' + (what || title);
+    const info = 'v' + VERSION + ' · ' + innerWidth + '×' + innerHeight + ' · 主題 ' + (trip().theme || 'auto') + (isMobile() ? ' · 手機' : ' · 電腦');
+    const a = W().load();
+    if (!a) { window.open(W().newIssueUrl(title, full, info), '_blank', 'noopener'); S.ui.wishTitle = ''; S.ui.wishWhat = ''; return; }
+    const b = $('[data-act=wishSend]'); if (b) { b.disabled = true; b.textContent = '送出中…'; }
+    try {
+      const it = await W().create(title, full, '', info);
+      S.ui.wishTitle = ''; S.ui.wishWhat = ''; S.ui.wishCache = null;
+      // GitHub 對沒有權限的人會默默忽略標籤 → 流程不會啟動，要講清楚
+      if (!(it.labels || []).some((l) => (l.name || l) === 'claude')) {
+        openModal('<h3>需求已建立，但還不會被處理</h3><p>你的 GitHub 帳號還不是這個專案的協作者，加不上「claude」標籤，Claude 不會開始改。</p><p class="muted small">請 Ken 到 GitHub 專案的 Settings → Collaborators 邀請你，你接受邀請後，在下面清單按「補充說明再試一次」就會開始。</p>' +
+          '<div class="row gap"><a class="btn" href="' + esc(it.html_url) + '" target="_blank" rel="noopener">' + I('ext') + ' 看這則需求</a><span class="grow"></span><button class="btn primary" data-mact="close">知道了</button></div>', {});
+      } else toast('已送出 #' + it.number + '，大約 5–15 分鐘，進度看下面', 6000);
+      renderPanel(true);
+    } catch (e) {
+      if (b) { b.disabled = false; b.innerHTML = I('wish') + ' 送出'; }
+      toast(e.status === 401 ? 'GitHub 鑰匙失效了，請重新連結' : e.status === 403 || e.status === 404 ? '這個帳號沒有權限開需求（要在允許名單、也是協作者）' : '送不出去：' + e.message, 7000);
+    }
+  }
+  function wishRetryModal(n) {
+    openModal('<h3>補充說明再試一次</h3><p class="muted small">寫下哪裡不對、希望怎麼改，Claude 會帶著這段再做一次。</p><textarea id="wMore" rows="4" maxlength="2000"></textarea>' +
+      '<div class="row gap"><span class="grow"></span><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">送出</button></div>', {
+      ok: async () => {
+        const v = $('#wMore').value.trim(); if (!v) { toast('先寫一下要補充什麼'); return; }
+        try {
+          await W().retry(n, v);
+          S.ui.wishLocal = { ...(S.ui.wishLocal || {}), [n]: Date.now() };
+          closeModal(); toast('已請 Claude 再試一次'); setTimeout(loadWishList, 1500);
+        } catch (e) { toast(e.status === 403 || e.status === 404 ? '沒有權限重跑（要是專案協作者）' : '送不出去：' + e.message, 6000); }
+      },
+    });
+  }
   function settingsModal() {
     const s = settings(), t = trip();
     const nPl = t.places.length, nIn = t.places.filter((p) => p.day > 0).length;
     openModal('<h3>設定</h3>' +
       '<div id="sSummary" class="muted" style="font-size:13px;margin:4px 0 -4px">' + (t.days | 0) + ' 天 · ' + nPl + ' 個地點 · 已排入 ' + nIn + ' 個</div>' +
+      '<button class="opt-row" data-act="openWish" style="margin-top:10px"><span class="opt-ic">' + I('wish') + '</span><span class="opt-t"><b>許願給 Claude</b><small>想改什麼直接寫，自動修改上線</small></span><span class="opt-go">' + I('next') + '</span></button>' +
       '<label class="lbl">旅程名稱</label><div class="row gap"><input id="sName" value="' + esc(t.name) + '" class="grow"></div>' +
       '<label class="lbl">' + I('theme') + ' 這趟旅程的主題風格（點一下預覽）</label>' + themePicker(t.theme || 'auto') +
       '<label class="lbl">' + I('money') + ' 花費幣別（顯示用，例如 ¥、JPY、NT$）</label><input id="sCur" value="' + esc(t.currency || '') + '" maxlength="5" placeholder="¥" style="width:120px">' +
@@ -2430,6 +2543,11 @@
       }
       if (changed) { renderTripSelect(); renderAll(); }
     });
+    // 許願表單：打字當下就記住（面板重畫也不會清掉）
+    document.addEventListener('input', (e) => {
+      if (e.target.id === 'wTitle') S.ui.wishTitle = e.target.value;
+      else if (e.target.id === 'wWhat') S.ui.wishWhat = e.target.value;
+    });
     let hiddenAt = 0;
     document.addEventListener('visibilitychange', () => {
       if (document.visibilityState === 'hidden') { hiddenAt = Date.now(); return; }
@@ -2516,6 +2634,13 @@
         case 'gotoToday': S.ui.dayFilter = +el.dataset.d; renderPanel(true); renderMap(true); break;
         case 'clAdd': clAdd(); break;
         case 'listSeg': S.ui.listSeg = el.dataset.k; renderPanel(); break;
+        case 'wishKind': S.ui.wishTitle = ($('#wTitle') || {}).value || ''; S.ui.wishWhat = ($('#wWhat') || {}).value || ''; S.ui.wishKind = el.dataset.k; renderPanel(true); break;
+        case 'wishToken': S.ui.wishTitle = ($('#wTitle') || {}).value || ''; S.ui.wishWhat = ($('#wWhat') || {}).value || ''; wishTokenModal(); break;
+        case 'wishSend': wishSend(); break;
+        case 'wishRefresh': S.ui.wishCache = null; loadWishList(); break;
+        case 'wishRetry': wishRetryModal(+el.dataset.n); break;
+        case 'wishUpdate': checkUpdate(true); break;
+        case 'openWish': closeModal(); S.ui.listSeg = 'wish'; switchTab('list'); break;
         case 'bkEdit': bookingModal(el.dataset.id); break;
         case 'bkOpen': S.ui.listSeg = 'book'; switchTab('list'); setTimeout(() => bookingModal(el.dataset.id), 50); break;
         case 'copyCode': copyText(el.dataset.code); break;
