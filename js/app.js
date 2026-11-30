@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.25.2';
+  const VERSION = '1.25.3';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -520,7 +520,7 @@
     const stops = C.dayStops(t, d);
     const legs = dayLegs(t, d);
     let move = 0, dist = 0, est = false;
-    const infos = legs.map(([a, b]) => { const li = legInfo(t, a, b); move += li.res.duration; dist += li.res.distance; est = est || li.res.estimated; return li; });
+    const infos = legs.map(([a, b]) => { const li = legInfo(t, a, b); if (li.res.estimated) est = true; else move += li.res.duration; dist += li.res.distance; return li; });
     const ends = C.dayEnds(t, d), hasS = !!ends.start, hasE = !!ends.end;
     const st = C.dayStartTime(t, d);
     const tl = C.timeline(st, infos.map((x) => x.res.duration), stops.map(stayOf), hasS, hasE);
