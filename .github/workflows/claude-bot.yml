@@ -1,0 +1,94 @@
+name: Claude 改需求
+on:
+  issues:
+    types: [labeled]
+concurrency:
+  group: claude-bot
+  cancel-in-progress: false
+permissions:
+  contents: write
+  pull-requests: write
+  issues: write
+  pages: write
+jobs:
+  run:
+    if: github.event.label.name == 'claude'
+    runs-on: ubuntu-latest
+    timeout-minutes: 50
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: 檢查權限與本月額度
+        id: gate
+        env:
+          AUTHOR: ${{ github.event.issue.user.login }}
+          ACTOR: ${{ github.actor }}
+        run: node scripts/bot/gate.mjs
+
+      - name: 回覆「收到」
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
+        run: gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "🤖 收到，開始處理（約 5–15 分鐘）。本月已用 US\$${{ steps.gate.outputs.spent }} / ${{ steps.gate.outputs.cap }}。"
+
+      - name: 額度用完
+        if: steps.gate.outputs.ok == 'over'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
+        run: gh issue comment "$N" --repo "$GITHUB_REPOSITORY" --body "⏸️ 本月額度已用完（US\$${{ steps.gate.outputs.spent }} / ${{ steps.gate.outputs.cap }}），下個月 1 號自動恢復。@${{ github.event.issue.user.login }}"
+
+      - name: 讀取補充留言（只收允許名單的人）
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
+        run: |
+          mkdir -p bot-out
+          gh issue view "$N" --repo "$GITHUB_REPOSITORY" --json comments \
+            | jq -r --argjson allow "$(jq -c '[.allow[] | ascii_downcase]' .github/claude-bot.json)" \
+              '.comments[] | select((.author.login | ascii_downcase) as $a | $allow | index($a)) | select(.body | startswith("🤖") or startswith("✅") or startswith("⚠️") or startswith("❌") or startswith("🤔") or startswith("⏸️") | not) | "- " + .author.login + "：" + .body' \
+            > bot-out/comments.txt || true
+
+      - uses: actions/setup-node@v4
+        if: steps.gate.outputs.ok == 'true'
+        with:
+          node-version: 22
+      - uses: actions/setup-python@v5
+        if: steps.gate.outputs.ok == 'true'
+        with:
+          python-version: '3.12'
+
+      - name: 安裝
+        if: steps.gate.outputs.ok == 'true'
+        run: |
+          npm ci --prefix scripts/bot --no-audit --no-fund
+          pip install -q playwright==1.49.1 pillow
+
+      - name: Claude 修改、測試、審查
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+          CHROME: /usr/bin/google-chrome
+        run: node scripts/bot/run.mjs
+
+      - name: 截圖（改前／改後）
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          CHROME: /usr/bin/google-chrome
+        run: |
+          git worktree add -f /tmp/before HEAD
+          python3 scripts/bot/shots.py /tmp/before bot-out/before || true
+          python3 scripts/bot/shots.py . bot-out/after || true
+
+      - name: 開 PR、合併、回報
+        if: steps.gate.outputs.ok == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          N: ${{ github.event.issue.number }}
+          AUTHOR: ${{ github.event.issue.user.login }}
+        run: bash scripts/bot/publish.sh

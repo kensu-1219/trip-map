@@ -141,11 +141,31 @@ tests/                單元測試＋端對端測試
 ## 開發與測試
 
 ```bash
-node --test tests/core.test.js     # 37 項單元測試
+node --test tests/core.test.js     # 47 項單元測試
 pip install playwright pillow
-python3 tests/e2e.py               # 84 項端對端測試（模擬外部服務），截圖輸出到 tests/out/
+python3 tests/e2e.py               # 約 160 項端對端測試（模擬外部服務），截圖輸出到 tests/out/
 ```
 
+
+## 請 Claude 修改（自動流程）
+
+在 App 的「設定 → 請 Claude 修改」，或 GitHub 的 Issues → New issue → 「🤖 請 Claude 修改」，寫下想改什麼送出即可。
+
+流程：Issue 加上 `claude` 標籤 → GitHub Actions 檢查提需求的人在名單內、本月額度還夠 → Claude 修改 → 跑單元＋端對端測試 → 另一個 Claude 只看需求、測試結果和差異來審查 → 不通過就帶著意見再改（最多 2 輪）→ 通過就自動合併上線，在 Issue 留言附改前／改後截圖與花費；沒通過就開 PR 等人決定。
+
+- 設定檔：`.github/claude-bot.json`（`allow` 名單、每月上限 `monthlyCapUsd`、模型、`autoMerge`）。
+- 花費與截圖記在 `bot-screens` 分支（不影響網站）。
+- 還原：打開那次的 PR → Revert → Merge。
+- Issue 是公開的：**不要寫訂位代號、地址、電話**。
+- 補充需求：在 Issue 留言，再把 `claude` 標籤拿掉重新加上。
+
+一次性設定（擁有者）：
+1. Anthropic Console 建 API 金鑰（建議獨立 workspace 並設每月花費上限）。
+2. Repo → Settings → Secrets and variables → Actions → New repository secret：`ANTHROPIC_API_KEY`。
+3. Repo → Settings → Actions → General → Workflow permissions：Read and write，並勾選 Allow GitHub Actions to create and approve pull requests。
+4. Issues → Labels 建立 `claude` 標籤。
+
+程式：`.github/workflows/claude-bot.yml`、`scripts/bot/`（gate 檢查權限與額度、run 修改＋測試＋審查、shots 截圖、publish 開 PR／合併／回報）。
 
 ## 去程／回程機場
 「行程」分頁設定區有兩列 ✈：

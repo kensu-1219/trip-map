@@ -1,0 +1,14 @@
+{
+  "_說明": "Claude 自動改需求的設定。allow＝可以提需求的 GitHub 帳號；改完這個檔就生效。",
+  "allow": ["kensu-1219"],
+  "owner": "kensu-1219",
+  "label": "claude",
+  "model": "claude-sonnet-5-5",
+  "reviewModel": "claude-sonnet-5-5",
+  "maxRounds": 2,
+  "maxUsdPerFix": 3,
+  "maxUsdPerReview": 0.5,
+  "monthlyCapUsd": 30,
+  "autoMerge": true,
+  "dataFiles": ["js/sync.js", "js/core.js", "js/services.js"]
+}

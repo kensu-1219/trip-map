@@ -1,0 +1,111 @@
+#!/usr/bin/env bash
+# 讀 bot-out/result.json：開 PR、貼截圖、記帳，通過就合併並觸發 GitHub Pages；沒通過就通知人來看。
+set -uo pipefail
+REPO="$GITHUB_REPOSITORY"; OWNER_LOGIN=$(jq -r .owner .github/claude-bot.json)
+R=bot-out/result.json
+[ -f "$R" ] || { gh issue comment "$N" --repo "$REPO" --body "❌ 流程中斷，沒有產生結果，請到 Actions 看紀錄。@$OWNER_LOGIN"; exit 1; }
+STATUS=$(jq -r .status $R); COST=$(jq -r .cost $R); NOTE=$(jq -r '.note // ""' $R)
+SUMMARY=$(jq -r '.rounds[-1].summary // ""' $R)
+MONTH=$(TZ=Asia/Taipei date +%Y-%m)
+RUN_URL="$GITHUB_SERVER_URL/$REPO/actions/runs/$GITHUB_RUN_ID"
+PUSH_URL="${BOT_PUSH_URL:-https://x-access-token:${GH_TOKEN}@github.com/${REPO}.git}"
+git config user.name "claude-bot"; git config user.email "claude-bot@users.noreply.github.com"
+
+# ---- 記帳＋截圖放到 bot-screens 分支（不影響網站）----
+SHOTS_DIR="$(mktemp -d)/screens"
+if git ls-remote --exit-code --heads "$PUSH_URL" bot-screens >/dev/null 2>&1; then
+  git fetch -q "$PUSH_URL" bot-screens:refs/remotes/origin/bot-screens
+  git worktree add -f "$SHOTS_DIR" origin/bot-screens -B bot-screens >/dev/null
+else
+  git worktree add -f --detach "$SHOTS_DIR" >/dev/null; (cd "$SHOTS_DIR" && git checkout -q --orphan bot-screens && git rm -rqf . && echo "# Claude 自動流程的截圖與花費紀錄（不是網站內容）" > README.md)
+fi
+[ -f "$SHOTS_DIR"/costs.csv ] || echo "month,issue,user,usd,status" > "$SHOTS_DIR"/costs.csv
+echo "$MONTH,$N,$AUTHOR,$COST,$STATUS" >> "$SHOTS_DIR"/costs.csv
+mkdir -p "$SHOTS_DIR/issue-$N"
+for f in before/mobile before/desktop after/mobile after/desktop; do
+  [ -f "bot-out/$f.png" ] && cp "bot-out/$f.png" "$SHOTS_DIR/issue-$N/${f/\//_}.png"
+done
+(cd "$SHOTS_DIR" && git add -A && git commit -qm "issue #$N ($STATUS, US\$$COST)" && git push -q "$PUSH_URL" bot-screens) || echo "截圖分支更新失敗"
+SPENT=$(awk -F, -v m="$MONTH" 'NR>1 && $1==m {s+=$4} END {printf "%.2f", s}' "$SHOTS_DIR"/costs.csv)
+CAP=$(jq -r .monthlyCapUsd .github/claude-bot.json)
+RAW="https://raw.githubusercontent.com/$REPO/bot-screens/issue-$N"
+SHOTS="| | 改前 | 改後 |
+|---|---|---|
+| 手機 | <img src=\"$RAW/before_mobile.png\" width=\"240\"> | <img src=\"$RAW/after_mobile.png\" width=\"240\"> |
+| 桌機 | <img src=\"$RAW/before_desktop.png\" width=\"360\"> | <img src=\"$RAW/after_desktop.png\" width=\"360\"> |"
+MENTION="@$AUTHOR"; [ "${AUTHOR,,}" != "${OWNER_LOGIN,,}" ] && MENTION="@$AUTHOR @$OWNER_LOGIN"
+COSTLINE="本次花費約 US\$$COST；本月 US\$$SPENT / $CAP。"
+
+if [ "$STATUS" = "nochange" ] || [ "$STATUS" = "error" ]; then
+  gh issue comment "$N" --repo "$REPO" --body "$( [ "$STATUS" = nochange ] && echo "🤔 沒有修改程式。" || echo "❌ 沒有完成。" ) $NOTE
+
+$SUMMARY
+
+$COSTLINE 紀錄：$RUN_URL
+$MENTION"
+  exit 0
+fi
+
+# ---- 建分支、開 PR ----
+BR="claude/issue-$N-$GITHUB_RUN_ID"
+git checkout -q -b "$BR"
+git add -A -- . ':!bot-out' ':!tests/out'
+TITLE=$(gh issue view "$N" --repo "$REPO" --json title -q .title)
+git commit -qm "Claude：#$N $TITLE" || { echo "沒有東西可提交"; exit 1; }
+git push -q "$PUSH_URL" "$BR"
+
+ROUNDS=$(jq -r '.rounds | length' $R)
+TESTS=$(jq -r '.rounds[-1].tests | "單元測試 \(.unit)；端對端 \(.e2e)"' $R)
+REVIEW=$(jq -r '.rounds[-1].review | "審查：\(.verdict)。\(.note // "")\n" + ((.problems // []) | map("- " + .) | join("\n"))' $R)
+DATAWARN=""
+if [ "$(jq -r '.dataRisk // false' $R)" = "true" ]; then DATAWARN="
+> ⚠️ **這次動到資料相關程式**（$(jq -r '(.dataFiles // []) | join("、")' $R)）。已存的行程如果出問題，按 Revert 只能還原程式，雲端資料需要另外處理。"; fi
+
+BODY="提需求：#$N（@$AUTHOR）
+
+**改了什麼**
+$SUMMARY
+$DATAWARN
+
+$SHOTS
+
+**檢查**：$TESTS（$ROUNDS 輪）
+$REVIEW
+
+$COSTLINE [流程紀錄]($RUN_URL)
+
+Closes #$N"
+PR_URL=$(gh pr create --repo "$REPO" --base main --head "$BR" --title "Claude：$TITLE" --body "$BODY")
+echo "PR: $PR_URL"
+
+AUTO=$(jq -r .autoMerge .github/claude-bot.json)
+if [ "$STATUS" = "approved" ] && [ "$AUTO" = "true" ]; then
+  if gh pr merge "$PR_URL" --repo "$REPO" --squash --delete-branch; then
+    gh api -X POST "repos/$REPO/pages/builds" >/dev/null 2>&1 || true
+    gh issue comment "$N" --repo "$REPO" --body "✅ 已上線（網站約 1–2 分鐘後更新，手機上打開設定 → 檢查更新就會看到）。
+
+$SUMMARY
+$DATAWARN
+
+$SHOTS
+
+不滿意的話：打開 $PR_URL → 按「Revert」→ 再按「Merge」就會還原。
+$COSTLINE
+$MENTION"
+    exit 0
+  fi
+  NOTE="自動合併失敗（可能和其他改動衝突）"
+fi
+
+gh issue comment "$N" --repo "$REPO" --body "⚠️ 需要你看一下：$NOTE
+
+$SUMMARY
+
+$REVIEW
+$DATAWARN
+
+$SHOTS
+
+改好的版本在 $PR_URL ，沒問題就按「Merge」，不要就按「Close」。也可以在這裡留言補充，再把 \`claude\` 標籤拿掉重新加上，Claude 會重做一次。
+$COSTLINE
+$MENTION"
