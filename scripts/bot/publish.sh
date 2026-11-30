@@ -86,12 +86,15 @@ AUTO=$(jq -r .autoMerge .github/claude-bot.json)
 if [ "$STATUS" = "approved" ] && [ "$AUTO" = "true" ]; then
   if gh pr merge "$PR_URL" --repo "$REPO" --squash --delete-branch; then
     gh api -X POST "repos/$REPO/pages/builds" >/dev/null 2>&1 || true
+    gh issue close "$N" --repo "$REPO" --reason completed >/dev/null 2>&1 || true
     gh issue comment "$N" --repo "$REPO" --body "✅ 已上線（網站約 1–2 分鐘後更新，手機上打開設定 → 檢查更新就會看到）。
 
 $SUMMARY
 $DATAWARN
 
 $SHOTS
+
+**檢查**：$TESTS（$ROUNDS 輪）
 
 不滿意的話：打開 $PR_URL → 按「Revert」→ 再按「Merge」就會還原。
 $COSTLINE

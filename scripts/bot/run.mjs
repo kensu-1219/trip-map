@@ -25,7 +25,7 @@ const FIX_RULES = `
 - 不要修改 .github/、scripts/bot/、tests/fixtures/。
 - 版本號：js/app.js 的 VERSION 和 sw.js 的 VERSION 一起加一（小改加第三位，新功能加第二位），並在 CHANGELOG.md 最上面寫一段這次的更新（繁體中文、條列）。
 - 改完執行 node --test tests/core.test.js 確認通過（這是唯一能用的指令；看差異請直接讀檔）（端對端測試會由流程另外跑）。
-- 最後一則回覆：用 2–4 句繁體中文，向提需求的人說明改了什麼、在哪裡看得到。`;
+- 最後一則回覆：用 2–4 句繁體中文，向提需求的人（不懂程式）說明改了什麼、在 App 哪裡看得到。不要提測試、檔名、程式碼或你沒做的事，流程會另外附上測試結果和截圖。`;
 
 async function runAgent(prompt, opts) {
   let text = '', cost = 0, ok = false, sub = '';
