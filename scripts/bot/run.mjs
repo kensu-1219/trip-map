@@ -25,6 +25,9 @@ const FIX_RULES = `
 - 不要修改 .github/、scripts/bot/、tests/fixtures/。
 - 版本號：js/app.js 的 VERSION 和 sw.js 的 VERSION 一起加一（小改加第三位，新功能加第二位），並在 CHANGELOG.md 最上面寫一段這次的更新（繁體中文、條列）。
 - 改完執行 node --test tests/core.test.js 確認通過（這是唯一能用的指令；看差異請直接讀檔）（端對端測試會由流程另外跑）。
+- 截圖：最後用 Write 寫 bot-out/shots.json，指定 1–3 個「看得到這次改動」的畫面，流程會用範例行程拍改前／改後（手機與桌機）。格式：
+  {"screens":[{"name":"設定視窗","steps":[{"click":"#btnSettings"},{"scroll":"[data-mact=update]"}]}]}
+  步驟只能用 {"tab":"plan|places|list|add"}（切分頁）、{"click":"CSS 選擇器"}、{"scroll":"CSS 選擇器"}（捲到看得見）、{"wait":毫秒}。畫面從「載入範例行程後的首頁」開始；選擇器請從程式裡找實際存在的 id、data-act、data-mact。改動就在首頁時寫 {"screens":[{"name":"首頁","steps":[]}]}。
 - 最後一則回覆：用 2–4 句繁體中文，向提需求的人（不懂程式）說明改了什麼、在 App 哪裡看得到。不要提測試、檔名、程式碼或你沒做的事，流程會另外附上測試結果和截圖。`;
 
 async function runAgent(prompt, opts) {

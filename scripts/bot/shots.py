@@ -1,12 +1,36 @@
-"""截兩張圖（手機、桌機）給 PR 和通知用：python3 shots.py <網站資料夾> <輸出資料夾>
+"""截圖給 PR 和通知用：python3 shots.py <網站資料夾> <輸出資料夾> [畫面清單.json]
+畫面清單（由修改的 Claude 寫在 bot-out/shots.json）：
+  {"screens":[{"name":"設定視窗","steps":[{"click":"#btnSettings"},{"scroll":"[data-mact=update]"}]}]}
+  步驟只有 tab（plan/places/list/add）、click、scroll（CSS 選擇器）、wait（毫秒，≤3000）；最多 3 個畫面、每個 8 步。
+  沒有清單就只拍首頁。每個畫面輸出 <序號>_mobile.png、<序號>_desktop.png，並寫 meta.json。
 外部服務全部攔下來：地圖圖磚畫成灰格子，其他（維基、路線、天氣…）一律回空，所以每次截圖都一樣、不花錢。"""
-import os, sys, io, re, threading, functools, http.server
+import os, sys, io, re, json, threading, functools, http.server
 from playwright.sync_api import sync_playwright
 from PIL import Image, ImageDraw
 
 ROOT, OUT = os.path.abspath(sys.argv[1]), os.path.abspath(sys.argv[2])
 os.makedirs(OUT, exist_ok=True)
 CHROME = os.environ.get('CHROME', '/usr/bin/google-chrome')
+
+def load_plan(path):
+    home = [{'name': '首頁', 'steps': []}]
+    try:
+        raw = json.load(open(path, encoding='utf-8')) if path and os.path.exists(path) else {}
+        out = []
+        for sc in (raw.get('screens') or [])[:3]:
+            steps = []
+            for st in (sc.get('steps') or [])[:8]:
+                if not isinstance(st, dict) or len(st) != 1: continue
+                k, v = next(iter(st.items()))
+                if k == 'tab' and v in ('plan', 'places', 'list', 'add'): steps.append((k, v))
+                elif k in ('click', 'scroll') and isinstance(v, str) and 0 < len(v) <= 200: steps.append((k, v))
+                elif k == 'wait' and isinstance(v, (int, float)): steps.append((k, min(max(int(v), 0), 3000)))
+            out.append({'name': str(sc.get('name') or f'畫面 {len(out) + 1}')[:30], 'steps': steps})
+        return out or home
+    except Exception as e:
+        print('畫面清單讀不到，只拍首頁：', e); return home
+PLAN = load_plan(sys.argv[3] if len(sys.argv) > 3 else '')
+META = [{'name': sc['name'], 'missing': False} for sc in PLAN]
 
 class Q(http.server.SimpleHTTPRequestHandler):
     def log_message(self, *a): pass
@@ -32,17 +56,29 @@ with sync_playwright() as p:
     br = p.chromium.launch(executable_path=CHROME, args=['--no-sandbox'])
     for name, kw in [('mobile', dict(viewport={'width': 393, 'height': 852}, device_scale_factor=2, is_mobile=True, has_touch=True, user_agent=IPHONE_UA)),
                      ('desktop', dict(viewport={'width': 1366, 'height': 800}, device_scale_factor=1))]:
-        ctx = br.new_context(locale='zh-TW', **kw); ctx.route('**/*', handle)
-        pg = ctx.new_page()
-        try:
-            pg.goto(BASE); pg.wait_for_selector('.welcome', timeout=15000)
-            pg.click('[data-act=sample]'); pg.wait_for_timeout(2500)
-            for sel in ['.banner [data-act=close]', '.banner .x']:
-                if pg.locator(sel).count(): pg.locator(sel).first.click()
-            pg.screenshot(path=os.path.join(OUT, f'{name}.png'))
-        except Exception as e:
-            print('截圖失敗', name, e)
-        ctx.close()
+        for i, sc in enumerate(PLAN):
+            ctx = br.new_context(locale='zh-TW', **kw); ctx.route('**/*', handle)   # 每個畫面重新開始（範例行程存在 localStorage）
+            pg = ctx.new_page()
+            try:
+                pg.goto(BASE); pg.wait_for_selector('.welcome', timeout=15000)
+                pg.click('[data-act=sample]'); pg.wait_for_timeout(2500)
+                for sel in ['.banner [data-act=close]', '.banner .x']:
+                    if pg.locator(sel).count(): pg.locator(sel).first.click()
+                for k, v in sc['steps']:
+                    try:
+                        if k == 'wait': pg.wait_for_timeout(v); continue
+                        loc = pg.locator(f'#tabs [data-tab={v}]' if k == 'tab' else v).first
+                        loc.wait_for(state='attached', timeout=3000)
+                        if k == 'scroll': loc.scroll_into_view_if_needed(timeout=3000)
+                        else: loc.click(timeout=3000); pg.wait_for_timeout(600)
+                    except Exception:
+                        META[i]['missing'] = True   # 這個版本沒有這個元素（常見於「改前」）
+                pg.wait_for_timeout(400)
+                pg.screenshot(path=os.path.join(OUT, f'{i}_{name}.png'))
+            except Exception as e:
+                print('截圖失敗', name, sc['name'], e)
+            ctx.close()
     br.close()
+json.dump(META, open(os.path.join(OUT, 'meta.json'), 'w', encoding='utf-8'), ensure_ascii=False)
 srv.shutdown()
 print('screenshots →', OUT)

@@ -22,17 +22,29 @@ fi
 [ -f "$SHOTS_DIR"/costs.csv ] || echo "month,issue,user,usd,status" > "$SHOTS_DIR"/costs.csv
 echo "$MONTH,$N,$AUTHOR,$COST,$STATUS" >> "$SHOTS_DIR"/costs.csv
 mkdir -p "$SHOTS_DIR/issue-$N"
-for f in before/mobile before/desktop after/mobile after/desktop; do
-  [ -f "bot-out/$f.png" ] && cp "bot-out/$f.png" "$SHOTS_DIR/issue-$N/${f/\//_}.png"
+for w in before after; do
+  for f in bot-out/$w/*.png; do [ -f "$f" ] && cp "$f" "$SHOTS_DIR/issue-$N/${w}_$(basename "$f")"; done
 done
 (cd "$SHOTS_DIR" && git add -A && git commit -qm "issue #$N ($STATUS, US\$$COST)" && git push -q "$PUSH_URL" bot-screens) || echo "截圖分支更新失敗"
 SPENT=$(awk -F, -v m="$MONTH" 'NR>1 && $1==m {s+=$4} END {printf "%.2f", s}' "$SHOTS_DIR"/costs.csv)
 CAP=$(jq -r .monthlyCapUsd .github/claude-bot.json)
 RAW="https://raw.githubusercontent.com/$REPO/bot-screens/issue-$N"
-SHOTS="| | 改前 | 改後 |
-|---|---|---|
-| 手機 | <img src=\"$RAW/before_mobile.png\" width=\"240\"> | <img src=\"$RAW/after_mobile.png\" width=\"240\"> |
-| 桌機 | <img src=\"$RAW/before_desktop.png\" width=\"360\"> | <img src=\"$RAW/after_desktop.png\" width=\"360\"> |"
+# 截圖表格：每個畫面一列手機、一列桌機；改前沒有那個畫面時註明
+SHOTS="| 畫面 | 改前 | 改後 |
+|---|---|---|"
+if [ -f bot-out/after/meta.json ]; then
+  CNT=$(jq length bot-out/after/meta.json)
+  for ((i=0; i<CNT; i++)); do
+    NAME=$(jq -r ".[$i].name" bot-out/after/meta.json)
+    MISS=$(jq -r ".[$i].missing // false" bot-out/before/meta.json 2>/dev/null || echo false)
+    NOTE=""; [ "$MISS" = "true" ] && NOTE="<br>（改前沒有這個畫面）"
+    SHOTS="$SHOTS
+| $NAME · 手機 | <img src=\"$RAW/before_${i}_mobile.png\" width=\"220\">$NOTE | <img src=\"$RAW/after_${i}_mobile.png\" width=\"220\"> |
+| $NAME · 桌機 | <img src=\"$RAW/before_${i}_desktop.png\" width=\"340\"> | <img src=\"$RAW/after_${i}_desktop.png\" width=\"340\"> |"
+  done
+else
+  SHOTS="（這次沒有截圖）"
+fi
 MENTION="@$AUTHOR"; [ "${AUTHOR,,}" != "${OWNER_LOGIN,,}" ] && MENTION="@$AUTHOR @$OWNER_LOGIN"
 COSTLINE="本次花費約 US\$$COST；本月 US\$$SPENT / $CAP。"
 
