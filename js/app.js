@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.25.0';
+  const VERSION = '1.25.1';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2138,7 +2138,7 @@
       '<label class="check"><input type="checkbox" id="sPhotos"' + (s.photos !== false ? ' checked' : '') + '> 顯示地點照片（維基百科；有 Google 金鑰時用 Google 補）</label>' +
       '<label class="lbl">地圖樣式</label><select id="sTiles">' + [['auto', '自動（跟隨深色模式）'], ['osm', 'OpenStreetMap 標準（當地文字）'], ['carto', 'CARTO 清爽版'], ['dark', 'CARTO 深色']].map(([v, l]) => '<option value="' + v + '"' + (s.tiles === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
       '<div class="row gap wrap" style="margin-top:10px"><button class="btn sm" data-mact="help">' + I('text') + ' 使用說明</button><button class="btn sm" data-mact="clearCache">清除路線快取</button><button class="btn sm" data-mact="update">' + I('undo') + ' 檢查更新並重新整理</button><a class="btn sm" href="https://github.com/kensu-1219/trip-map/issues/new?template=claude-request.yml" target="_blank" rel="noopener">' + I('text') + ' 請 Claude 修改</a></div>' +
-      '<div class="muted small">版本 ' + VERSION + ' · 資料存在這台裝置的瀏覽器' + (t.synced ? '＋Firebase' : '') + '</div>' +
+      '<div class="muted small">版本 ' + VERSION + ' · <a href="https://github.com/kensu-1219/trip-map/blob/main/CHANGELOG.md" target="_blank" rel="noopener">更新紀錄</a> · 資料存在這台裝置的瀏覽器' + (t.synced ? '＋Firebase' : '') + '</div>' +
       '<div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">儲存</button></div>', {
       update: () => checkUpdate(true),
       testKey: async () => {
