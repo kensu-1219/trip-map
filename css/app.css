@@ -914,3 +914,4 @@ html .chip.dchip.on, html[data-style] .chip.dchip.on, html[data-theme] .chip.dch
 .wish-steps li { margin-bottom: 6px; }
 .wish-steps code { font-family: var(--mono); background: var(--soft); padding: 0 4px; border-radius: 4px; }
 html[data-theme="nier"] .wish-item, html[data-theme="nier"] .wish-st { border-radius: 0; }
+.btn.block.list-only { margin: 10px 0 4px; justify-content: center; font-weight: 700; }

@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.26.1';
+  const VERSION = '1.26.2';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -1573,8 +1573,14 @@
   function askDayFor(list, existed, title) {
     const t = trip();
     const nm = list.length === 1 ? '「' + esc(list[0].name) + '」' : list.length + ' 個地點';
+    // 第一個選項：只放進地點清單，之後再決定哪天（已排在某天的，就是移出行程）
+    const inDay = !existed && list.some((p) => p.day >= 1);
     const acts = {
-      later: () => { closeModal(); switchTab('plan'); toast('先放在「未排入」，之後可用「調整順序」排進某天'); doneHint(); },
+      later: () => {
+        if (inDay) { snapshot(); list.forEach((p) => { p.day = 0; p.locked = false; p.order = 0; }); for (let k = 1; k <= t.days; k++) C.dayStops(t, k).forEach((s2, i) => { s2.order = i; }); save(); }
+        closeModal(); switchTab('places'); renderMap(false);
+        toast(inDay ? '已移出行程，留在地點清單' : existed ? '維持原樣' : '已加入地點清單，之後在「地點」按「行程」排進某天', 5000, inDay ? undoAct : undefined); doneHint();
+      },
     };
     range(t.days).forEach((d) => {
       acts['d' + d] = () => {
@@ -1586,9 +1592,9 @@
         toast('已加到第 ' + d + ' 天最後', 5000, undoAct); doneHint();
       };
     });
-    openModal('<h3>' + (title || nm + (existed ? '已經在清單裡' : '已加入')) + '</h3><p class="muted small">要排進哪一天？會放在那天最後，之後可拖曳調整。</p>' +
-      '<div class="daygrid">' + range(t.days).map((d) => '<button class="btn" data-mact="d' + d + '" style="--c:' + dc(d) + '"><b>第 ' + d + ' 天</b>' + (t.startDate ? '<small>' + dayDateShort(t, d) + '</small>' : '') + '<small>' + C.dayStops(t, d).length + ' 站</small></button>').join('') + '</div>' +
-      '<div class="row gap end"><button class="btn ghost" data-mact="later">先不排</button></div>', acts);
+    openModal('<h3>' + (title || nm + (existed ? '已經在清單裡' : '已加入')) + '</h3>' +
+      '<button class="btn block list-only" data-mact="later">' + I('list') + (inDay ? ' 移出行程，只留在地點清單' : existed ? ' 維持原樣' : ' 只加入地點清單（之後再排）') + '</button>' +
+      '<div class="lbl">或排進某一天（放在那天最後）</div><div class="daygrid">' + range(t.days).map((d) => '<button class="btn" data-mact="d' + d + '" style="--c:' + dc(d) + '"><b>第 ' + d + ' 天</b>' + (t.startDate ? '<small>' + dayDateShort(t, d) + '</small>' : '') + '<small>' + C.dayStops(t, d).length + ' 站</small></button>').join('') + '</div>', acts);
   }
   /** 從書籤按鈕開的分頁：加完可以直接關掉回 Google 地圖 */
   function doneHint() {
