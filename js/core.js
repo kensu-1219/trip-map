@@ -665,6 +665,7 @@
       note: s(p.note, 2000), url: s(p.url, 2000), address: s(p.address, 500),
       day: Number.isInteger(p.day) && p.day >= 0 && p.day <= 60 ? p.day : 0,
       order: Number.isFinite(+p.order) ? +p.order : 0,
+      fixTime: /^([01]\d|2[0-3]):[0-5]\d$/.test(p.fixTime || '') ? p.fixTime : '',
       locked: !!p.locked, stay: Number.isFinite(+p.stay) ? Math.max(0, Math.min(1440, +p.stay)) : 60,
       cat: CATS[p.cat] ? p.cat : guessCat(p.name, p.address),
       done: !!p.done, hours: s(p.hours, 60), meal: p.meal === 'lunch' || p.meal === 'dinner' ? p.meal : '',
@@ -778,12 +779,14 @@
    * 回傳 [{arrive, depart}]（分鐘）與 end（回到住宿或最後離開）。
    */
   /** hasStart：第一站前有一段（從住宿／機場出發）；hasEnd：最後一站後有一段（回住宿／去機場） */
-  function timeline(startHHMM, legSecs, stays, hasStart, hasEnd) {
+  function timeline(startHHMM, legSecs, stays, hasStart, hasEnd, fixes) {
     if (hasEnd === undefined) hasEnd = hasStart;
     let t = toMin(startHHMM), li = 0;
     const out = [];
     for (let i = 0; i < stays.length; i++) {
       if (hasStart || i > 0) t += (legSecs[li++] || 0) / 60;
+      // 手動指定的抵達時間（例如訂好位的餐廳）優先於推算
+      if (fixes && /^\d{1,2}:\d{2}$/.test(fixes[i] || '')) t = toMin(fixes[i]);
       const arrive = t; t += stays[i] || 0;
       out.push({ arrive, depart: t });
     }
