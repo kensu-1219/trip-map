@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.29.1';
+  const VERSION = '1.29.2';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2100,6 +2100,7 @@
       const local = S.data.trips.find((x) => x.id === t.id);
       if (!local || (updatedAt || 0) <= (local.updatedAt || 0)) return;
       const s = C.sanitizeTrip(remote); s.synced = true; s.id = t.id;
+      s.theme = local.theme || 'auto'; // 主題配色各台各自設定，不跟著同步
       Object.assign(local, s);
       save({ silent: true, fromRemote: true });
       if (local.id === S.data.current) { renderAll(); toast('同行者更新了行程'); }
@@ -2277,6 +2278,7 @@
           try { await SY.push(mineT); } catch (e) { /* 下次存檔再推 */ }
           watchTrip(mineT); got.push(mineT); continue;
         }
+        remote.theme = exist >= 0 ? (S.data.trips[exist].theme || 'auto') : 'auto'; // 不沿用對方的主題配色
         if (exist >= 0) S.data.trips[exist] = remote; else S.data.trips.push(remote);
         watchTrip(remote); got.push(remote);
       } catch (e) { bad.push(id); }

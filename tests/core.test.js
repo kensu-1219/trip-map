@@ -257,7 +257,9 @@ test('新欄位：分類、打卡、營業時間、花費、主題、清單 往�
   t.checklist = [{ t: '護照', done: true, g: '證件' }];
   t.places = [C.sanitizePlace({ name: '某地', lat: 35, lng: 139, cat: 'food', done: true, hours: '10:00-20:00', cost: 1200 })];
   const b = C.unpackTrip(JSON.parse(JSON.stringify(C.packTrip(t))));
-  assert.equal(b.theme, 'washi'); assert.equal(b.currency, '¥');
+  assert.equal(b.theme, 'auto', '主題配色不跟著分享'); assert.equal(b.currency, '¥');
+  assert.equal(C.packTrip(t).th, undefined);
+  assert.equal(C.unpackTrip({ ...C.packTrip(t), th: 'neon' }).theme, 'auto', '舊連結帶的主題不套用');
   assert.deepEqual(b.checklist, [{ t: '護照', done: true, g: '證件' }]);
   assert.equal(b.places[0].cat, 'food'); assert.equal(b.places[0].done, true); assert.equal(b.places[0].hours, '10:00-20:00'); assert.equal(b.places[0].cost, 1200);
   const z = C.sanitizeTrip({ theme: 'evil', places: [{ name: 'a', lat: 1, lng: 1, cat: 'xx', cost: -5 }] });
