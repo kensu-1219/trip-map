@@ -2,6 +2,7 @@
 // 執行：cd tests/rules && npm ci && npm test（需要 Java 11+，會自動啟動 Firestore 模擬器）
 import { test, before, after, beforeEach, describe } from 'node:test';
 import { readFileSync } from 'node:fs';
+import { createRequire } from 'node:module';
 import { fileURLToPath } from 'node:url';
 import {
   initializeTestEnvironment, assertSucceeds, assertFails,
@@ -409,6 +410,55 @@ describe('舊版 trips（維持原行為）與其他路徑', () => {
     await assertFails(setDoc(doc(as('ken'), 'users', 'uid_ken'), { a: 1 }));
     await assertFails(getDoc(doc(as('ken'), 'users', 'uid_ken')));
     await assertFails(setDoc(doc(as('ken'), 'userTrips', T, 'notes', 'n1'), { a: 1 }));
+  });
+});
+
+// ───────────────────────── 前端 js/auth.js 實際送出的內容 ─────────────────────────
+// 用前端的 ops 組出寫入內容（跟 App 的交易一樣：先讀最新的文件再組），確定規則都放行、該擋的也擋
+const OPS = createRequire(import.meta.url)('../../js/auth.js').ops;
+describe('前端送出的寫入（js/auth.js ops）', () => {
+  const me = (who) => ({ uid: USERS[who][0], email: USERS[who][1].email });
+  test('新建、改內容', async () => {
+    const id = 'opsnew000000ab';
+    await assertSucceeds(setDoc(tripDoc(as('ken'), id), OPS.create('{"name":"新"}', Date.now(), 'uid_ken', 'ken@gmail.com', serverTimestamp())));
+    await assertSucceeds(updateDoc(tripDoc(as('ken'), id), OPS.content('{"name":"改"}', Date.now(), 'uid_ken', serverTimestamp())));
+    await assertSucceeds(updateDoc(tripDoc(as('ana')), OPS.content('{"name":"改"}', Date.now(), 'uid_ana', serverTimestamp())));
+  });
+  test('擁有者邀請、取消邀請、移除成員', async () => {
+    await assertSucceeds(updateDoc(tripDoc(as('ken')), OPS.invite(await read(), 'Eve@Gmail.com')));
+    await assertSucceeds(updateDoc(tripDoc(as('ken')), OPS.cancelInvite(await read(), 'bob@gmail.com')));
+    await assertFails(getDoc(tripDoc(as('bob'))));
+    await assertSucceeds(updateDoc(tripDoc(as('ken')), OPS.removeMember(await read(), 'uid_ana')));
+    await assertFails(getDoc(tripDoc(as('ana'))));
+  });
+  test('成員用同樣的內容邀請、移除都不行', async () => {
+    await assertFails(updateDoc(tripDoc(as('ana')), OPS.invite(await read(), 'eve@gmail.com')));
+    await seed(seedTrip({ members: { ...seedTrip().members, uid_bob: 'bob@gmail.com' }, memberUids: ['uid_ken', 'uid_ana', 'uid_bob'] }));
+    await assertFails(updateDoc(tripDoc(as('ana')), OPS.removeMember(await read(), 'uid_bob')));
+  });
+  test('受邀者加入後可以改內容；婉拒後讀不到', async () => {
+    const b = me('bob');
+    await assertSucceeds(updateDoc(tripDoc(as('bob')), OPS.join(await read(), b.uid, b.email)));
+    await assertSucceeds(updateDoc(tripDoc(as('bob')), OPS.content('{}', Date.now(), b.uid, serverTimestamp())));
+    await seed();
+    await assertSucceeds(updateDoc(tripDoc(as('bob')), OPS.leave(await read(), b.uid, b.email)));
+    await assertFails(getDoc(tripDoc(as('bob'))));
+  });
+  test('成員退出後讀不到，也不能用加入的內容回來', async () => {
+    const a = me('ana');
+    await assertSucceeds(updateDoc(tripDoc(as('ana')), OPS.leave(await read(), a.uid, a.email)));
+    await assertFails(getDoc(tripDoc(as('ana'))));
+    const d = seedTrip({ members: { uid_ken: 'ken@gmail.com' }, memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com', 'bob@gmail.com'] });
+    await assertFails(updateDoc(tripDoc(as('ana')), OPS.join(d, a.uid, a.email)));
+  });
+  test('被移除的成員不能用加入的內容自己回來', async () => {
+    await assertSucceeds(updateDoc(tripDoc(as('ken')), OPS.removeMember(await read(), 'uid_ana')));
+    const a = me('ana');
+    await assertFails(updateDoc(tripDoc(as('ana')), OPS.join(await read(), a.uid, a.email)));
+  });
+  test('陌生人用加入的內容不行', async () => {
+    const e = me('eve');
+    await assertFails(updateDoc(tripDoc(as('eve')), OPS.join(seedTrip(), e.uid, e.email)));
   });
 });
 

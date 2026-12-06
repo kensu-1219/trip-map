@@ -2,10 +2,10 @@ name: 安全規則測試
 # firestore.rules 或 tests/rules/ 有變動時，用 Firestore 模擬器跑規則測試。
 on:
   pull_request:
-    paths: ['firestore.rules', 'firebase.json', 'tests/rules/**', '.github/workflows/rules-test.yml']
+    paths: ['firestore.rules', 'firebase.json', 'tests/rules/**', 'js/auth.js', '.github/workflows/rules-test.yml']
   push:
     branches: [main]
-    paths: ['firestore.rules', 'firebase.json', 'tests/rules/**', '.github/workflows/rules-test.yml']
+    paths: ['firestore.rules', 'firebase.json', 'tests/rules/**', 'js/auth.js', '.github/workflows/rules-test.yml']
   workflow_dispatch:
 permissions:
   contents: read

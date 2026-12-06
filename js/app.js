@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.30.1';
+  const VERSION = '1.31.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -25,7 +25,7 @@
     let data = { trips: [], current: '', settings: { gkey: '', fbConfig: null, tiles: 'auto' }, flags: {} };
     if (d && Array.isArray(d.trips)) {
       data.settings = Object.assign(data.settings, d.settings || {});
-      data.trips = d.trips.map((t) => { try { const s = C.sanitizeTrip(t); s.synced = !!t.synced; return s; } catch (e) { return null; } }).filter(Boolean);
+      data.trips = d.trips.map((t) => { try { const s = C.sanitizeTrip(t); s.synced = !!t.synced; if (t.acct) s.acct = true; if (t.localOnly) s.localOnly = true; return s; } catch (e) { return null; } }).filter(Boolean);
       data.current = d.current;
       data.flags = d.flags || {};
     }
@@ -33,7 +33,7 @@
     if (!data.trips.find((t) => t.id === data.current)) data.current = data.trips[0].id;
     S.data = data;
   }
-  let saveT = null;
+  let saveT = null, sweepT = null;
   function save(opts) {
     const t = trip();
     if (!opts || !opts.silent) t.updatedAt = Date.now();
@@ -41,7 +41,11 @@
     saveT = setTimeout(() => {
       if (!LS.set(STORE_KEY, S.data)) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000);
     }, 200);
-    if (t.synced && (!opts || (!opts.fromRemote && !opts.localOnly))) schedulePush(t);
+    if (!opts || (!opts.fromRemote && !opts.localOnly)) {
+      if (t.synced) schedulePush(t);
+      if (t.acct) acctSchedulePush(t);
+      if (A.user && acctSettings().auto) { clearTimeout(sweepT); sweepT = setTimeout(acctSweep, 3000); }
+    }
   }
   const trip = () => S.data.trips.find((t) => t.id === S.data.current);
   const settings = () => S.data.settings;
@@ -2018,7 +2022,8 @@
     const fb = settings().fbConfig;
     let syncPart;
     if (!fb) syncPart = '<p class="muted small">想讓同行的人一起即時編輯？到「設定」貼上 Firebase 設定（README 有教學）。</p>';
-    else if (!t.synced) syncPart = '<button class="btn primary block" data-mact="enableSync">' + I('cloud') + ' 開啟這趟旅程的即時同步</button>';
+    else if (t.acct) syncPart = '';
+    else if (!t.synced) syncPart = '<button class="btn block" data-mact="enableSync">' + I('cloud') + ' 開啟這趟旅程的即時同步</button>';
     else {
       const join = baseUrl() + '?join=' + t.id + '#fb=' + C.b64urlEncode(new TextEncoder().encode(JSON.stringify(fb)));
       syncPart = '<label class="lbl">共同編輯連結（拿到的人修改也會同步給你）</label><div class="row gap"><input readonly value="' + esc(join) + '" class="grow" id="joinLink"><button class="btn sm" data-mact="copyJoin">複製</button></div>' +
@@ -2028,7 +2033,7 @@
       '<label class="lbl">行程快照連結（對方點開即可匯入一份副本）</label>' +
       '<div class="row gap"><input readonly value="' + esc(link) + '" class="grow" id="shareLink"><button class="btn sm" data-mact="copy">複製</button>' + (navigator.share ? '<button class="btn sm" data-mact="native">分享…</button>' : '') + '</div>' +
       '<div class="muted small">連結長度 ' + link.length + ' 字元' + (link.length > 8000 ? '（很長，部分通訊軟體可能截斷，建議改用備份檔）' : '') + '</div>' +
-      '<hr>' + syncPart + '<hr>' +
+      '<hr>' + acctSharePart(t) + (syncPart ? syncPart + '<hr>' : '') +
       '<label class="lbl">文字行程與行事曆</label><div class="row gap wrap"><button class="btn" data-mact="text">' + I('text') + ' 文字行程（貼 LINE）</button><button class="btn" data-mact="ics">' + I('today') + ' 加入行事曆（.ics）</button></div><hr>' +
       '<label class="lbl">備份檔 <span class="muted">' + (t.lastBackup ? '上次備份：' + new Date(t.lastBackup).toLocaleDateString('zh-TW') : '還沒備份過') + '</span></label><div class="row gap wrap"><button class="btn" data-mact="download">' + I('download') + ' 下載 .json 備份</button><button class="btn" data-mact="import">' + I('folder') + ' 匯入備份</button></div>' +
       '<div class="row end"><button class="btn" data-mact="close">關閉</button></div>', {
@@ -2057,7 +2062,9 @@
       },
       disableSync: () => { t.synced = false; SY.stop(t.id); save({ silent: true }); updateBadge(); shareModal(); },
       pair: () => { closeModal(); pairModal(); },
+      ...acctShareActs(t),
     });
+    acctPreload();
   }
   function tripText(t) {
     const lines = ['🗺️ ' + t.name + '（' + t.days + ' 天）'];
@@ -2094,7 +2101,7 @@
 
   /* ---------- 同步 ---------- */
   // 主題配色是各台自己的設定：推上雲端的版本一律用預設主題
-  const cloudCopy = (t) => Object.assign({}, t, { theme: 'auto' });
+  const cloudCopy = (t) => { const c = Object.assign({}, t, { theme: 'auto' }); delete c.synced; delete c.acct; delete c.localOnly; return c; };
   const pushT = {};
   function schedulePush(t) {
     clearTimeout(pushT[t.id]);
@@ -2115,12 +2122,341 @@
     }, () => setBadge('同步中斷', 'warn'));
   }
   function setBadge(text, cls) { const b = $('#syncBadge'); b.hidden = false; b.textContent = text; b.className = 'badge ' + cls; }
-  function updateBadge() { const t = trip(); if (t.synced) setBadge(SY.connected ? '已同步' : '連線中…', 'ok'); else $('#syncBadge').hidden = true; }
+  function updateBadge() { const t = trip(); if (t.acct) { if (A.user) setBadge(A.invites.length ? '已備份 · 邀請 ' + A.invites.length : '已備份', 'ok'); else setBadge('未登入', 'warn'); return; } if (A.user && A.invites.length) { setBadge('邀請 ' + A.invites.length, 'ok'); return; } if (t.synced) setBadge(SY.connected ? '已同步' : '連線中…', 'ok'); else $('#syncBadge').hidden = true; }
   async function startSync() {
     const fb = settings().fbConfig;
     const synced = S.data.trips.filter((t) => t.synced);
     if (!fb || !synced.length) return;
     try { await SY.init(fb); synced.forEach(watchTrip); updateBadge(); } catch (e) { setBadge('同步離線', 'warn'); }
+  }
+
+  /* ---------- 帳號版：Google 登入、雲端備份、分享給朋友（js/auth.js） ---------- */
+  // 本機優先：不登入也能完整用；登入只負責雲端備份、換手機找回、分享。trip.acct = 這趟有放在帳號裡。
+  const TA = () => window.TripAuth;
+  const A = { user: null, docs: {}, invites: [], remoteAt: {}, pushT: {}, started: false, firstMine: true };
+  const acctSettings = () => (settings().acct = settings().acct || {});
+  const acctCfg = () => TA().BUILTIN || settings().fbConfig || acctSettings().cfg || null;
+  const acctHidden = () => (S.data.flags.acctHidden = S.data.flags.acctHidden || {});
+  const isPerm = (e) => /permission|insufficient/i.test(((e && e.code) || '') + ' ' + ((e && e.message) || ''));
+  function acctErrText(e) {
+    const c = (e && e.code) || '';
+    if (/popup-closed|cancelled-popup/.test(c)) return '登入視窗被關掉了';
+    if (/popup-blocked/.test(c)) return '登入視窗被擋住，請再按一次';
+    if (/network/.test(c)) return '網路連不上，請稍後再試';
+    if (/unauthorized-domain/.test(c)) return '這個網址還沒加進 Firebase 的授權網域';
+    if (/operation-not-allowed/.test(c)) return 'Firebase 還沒開啟 Google 登入';
+    if (isPerm(e)) return '沒有權限（可能已被移除或旅程已刪除）';
+    return (e && e.message) || String(e);
+  }
+  /** 先在背景載入登入服務：iPhone 的彈出視窗必須在按下的當下開，不能等載入 */
+  function acctPreload() { const cfg = acctCfg(); if (cfg && !TA().loaded) TA().init(cfg).catch(() => {}); }
+  async function acctLogin() {
+    const cfg = acctCfg();
+    if (!cfg) { modalMsg('還不能登入', '這台還沒有 Firebase 設定。請用朋友傳來的邀請連結打開，或在設定貼上 Firebase 設定。'); return; }
+    if (!TA().loaded) { toast('登入服務載入中，請再按一次', 4000); try { await TA().init(cfg); } catch (e) { toast('載入失敗：' + acctErrText(e), 6000); } return; }
+    try {
+      const u = await TA().signIn();
+      acctSettings().on = true; save({ silent: true, localOnly: true });
+      closeModal(); acctBegin(u); toast('已登入 ' + u.email, 4000);
+    } catch (e) { toast('登入失敗：' + acctErrText(e), 6000); }
+  }
+  async function acctStart() {
+    const cfg = acctCfg();
+    TA().onUser((u) => { if (!u && A.user) acctEnd(); });
+    if (!acctSettings().on || !cfg) return;
+    try {
+      await TA().init(cfg);
+      const u = TA().user();
+      if (u) acctBegin(u); else { acctSettings().on = false; save({ silent: true, localOnly: true }); }
+    } catch (e) { /* 離線：下次開啟再試，本機照常用 */ }
+  }
+  function acctBegin(u) {
+    A.user = u; A.firstMine = true; A.started = true;
+    TA().watchMine(onAcctMine, (e) => { setBadgeIfAcct('雲端中斷', 'warn'); console.warn('watchMine', e && e.code); });
+    TA().watchInvites(onAcctInvites, () => {});
+    updateBadge(); refreshAcctBox();
+  }
+  function acctEnd() {
+    A.user = null; A.docs = {}; A.invites = []; A.started = false;
+    Object.values(A.pushT).forEach(clearTimeout); A.pushT = {};
+    updateBadge(); renderTripSelect(); refreshAcctBox();
+  }
+  function setBadgeIfAcct(text, cls) { if (trip().acct) setBadge(text, cls); }
+
+  function onAcctMine(list, fromCache) {
+    const u = A.user; if (!u) return;
+    const seen = new Set(); let added = 0, changedCur = false;
+    for (const { id, doc, pending } of list) {
+      seen.add(id);
+      A.docs[id] = TA().ops.summary(id, doc, u.uid, u.email);
+      if (!pending) A.remoteAt[id] = doc.updatedAt || 0;
+      let local = S.data.trips.find((x) => x.id === id);
+      if (!local) {
+        if (acctHidden()[id]) continue;
+        try {
+          const t = C.sanitizeTrip(JSON.parse(doc.data)); t.id = id; t.acct = true; t.theme = 'auto'; t.updatedAt = doc.updatedAt || 0;
+          S.data.trips.push(t); added++;
+        } catch (e) { /* 壞掉的就略過 */ }
+        continue;
+      }
+      if (!local.acct) { // 同一趟原本用舊版同步，或退出後又加入：改由帳號同步
+        if (local.synced) { local.synced = false; clearTimeout(pushT[local.id]); SY.stop(local.id); }
+        local.acct = true; delete local.localOnly;
+      }
+      if (pending) continue;
+      if ((doc.updatedAt || 0) > (local.updatedAt || 0)) {
+        try {
+          const s = C.sanitizeTrip(JSON.parse(doc.data)); s.id = id; s.acct = true; s.theme = local.theme || 'auto'; s.updatedAt = doc.updatedAt;
+          if (local.lastBackup && !s.lastBackup) s.lastBackup = local.lastBackup;
+          Object.keys(local).forEach((k) => { if (!(k in s)) delete local[k]; });
+          Object.assign(local, s);
+          if (local.id === S.data.current) { changedCur = true; if (doc.by !== u.uid) toast('同行者更新了行程'); }
+        } catch (e) { /* 壞掉的就略過 */ }
+      } else if ((local.updatedAt || 0) > (doc.updatedAt || 0)) acctSchedulePush(local); // 這台離線時改過
+    }
+    // 伺服器確認過的清單裡沒有的：被移除、退出或刪除了。副本留在這台，不再同步
+    if (!fromCache) {
+      const gone = S.data.trips.filter((x) => x.acct && !seen.has(x.id));
+      gone.forEach((x) => { x.acct = false; x.localOnly = true; delete A.docs[x.id]; }); // localOnly：不要再被自動備份成自己的
+      if (gone.length) toast('「' + gone[0].name + '」' + (gone.length > 1 ? '等 ' + gone.length + ' 趟' : '') + '已不在你的帳號裡（被移除或已刪除），這台的副本保留著', 7000);
+      Object.keys(A.docs).forEach((id) => { if (!seen.has(id)) delete A.docs[id]; });
+    }
+    if (added) toast('已從帳號載入 ' + added + ' 趟旅程', 4000);
+    save({ silent: true, fromRemote: true });
+    if (changedCur) renderAll(); else { renderTripSelect(); updateBadge(); }
+    refreshAcctBox();
+    if (A.firstMine && !fromCache) { A.firstMine = false; acctOfferBackup(); acctSweep(); }
+  }
+  function onAcctInvites(list) {
+    const u = A.user; if (!u) return;
+    const before = A.invites.map((x) => x.id).join();
+    A.invites = list.map(({ id, doc }) => TA().ops.summary(id, doc, u.uid, u.email));
+    refreshAcctBox(); updateBadge();
+    if (A.invites.length && A.invites.map((x) => x.id).join() !== before && !$('#acctBox')) toast(A.invites.length + ' 個旅程邀請等你回覆', 7000, { label: '查看', fn: acctModal });
+  }
+
+  /** 推送：只在這台真的改過（updatedAt 比雲端新）才推，避免用舊時間蓋掉同行者的新版本 */
+  function acctSchedulePush(t) {
+    if (!A.user || !t.acct) return;
+    if (A.pushT[t.id]) return; // 已排隊：到時推的是當下最新內容；不要被一連串的存檔一直往後延
+    A.pushT[t.id] = setTimeout(async () => {
+      delete A.pushT[t.id];
+      if (!A.user || !t.acct || !S.data.trips.includes(t)) return;
+      const known = A.remoteAt[t.id];
+      if (known != null && (t.updatedAt || 0) <= known) return;
+      try { await TA().push(cloudCopy(t)); A.remoteAt[t.id] = t.updatedAt || 0; if (t.id === S.data.current) setBadge('已備份', 'ok'); }
+      catch (e) { if (t.id === S.data.current) setBadge('未備份', 'warn'); }
+    }, 1200);
+  }
+  async function acctUpload(t, quiet) {
+    if (!A.user) { acctLogin(); return false; }
+    const wasSynced = t.synced;
+    if (wasSynced) { t.synced = false; clearTimeout(pushT[t.id]); SY.stop(t.id); }
+    t.acct = true; delete acctHidden()[t.id];
+    try {
+      try { await TA().create(cloudCopy(t)); }
+      catch (e) {
+        if (!isPerm(e)) throw e;
+        // 這個代碼在雲端已被別人用掉（例如舊版共用過的同一趟）：換一個新代碼再上傳
+        const old = t.id; t.id = C.uid(); if (S.data.current === old) S.data.current = t.id;
+        await TA().create(cloudCopy(t));
+      }
+      A.remoteAt[t.id] = t.updatedAt || 0;
+      save({ silent: true }); renderTripSelect(); updateBadge();
+      if (!quiet) toast('已上傳「' + t.name + '」到你的帳號');
+      return true;
+    } catch (e) {
+      t.acct = false; if (wasSynced) { t.synced = true; watchTrip(t); }
+      save({ silent: true }); if (!quiet) toast('上傳失敗：' + acctErrText(e), 6000);
+      return false;
+    }
+  }
+  /** 自動備份：有內容、沒用舊版同步、沒被設成「只放這台」的旅程 */
+  let sweeping = false;
+  async function acctSweep() {
+    if (!A.user || !acctSettings().auto || sweeping) return;
+    sweeping = true;
+    try {
+      for (const t of S.data.trips.slice()) {
+        if (t.acct || t.synced || t.localOnly || !(t.places.length || t.flights || t.base)) continue;
+        await acctUpload(t, true);
+      }
+    } finally { sweeping = false; refreshAcctBox(); }
+  }
+  function acctOfferBackup() {
+    if (acctSettings().asked) return;
+    const off = S.data.trips.filter((t) => !t.acct && !t.synced && (t.places.length || t.flights || t.base));
+    acctSettings().asked = true; save({ silent: true, localOnly: true });
+    if (!off.length) { acctSettings().auto = true; return; }
+    openModal('<h3>備份到帳號？</h3><p>這台有 ' + off.length + ' 趟旅程還沒放進帳號：' + off.map((t) => '「' + esc(t.name) + '」').join('') + '。備份後換手機登入就能找回，也能分享給朋友。</p>' +
+      '<p class="muted small">用舊版「共同編輯連結」同步中的旅程不會自動搬，要到「分享」裡個別上傳。</p>' +
+      '<div class="row gap end"><button class="btn" data-mact="no">先不要</button><button class="btn primary" data-mact="yes">全部備份</button></div>', {
+      yes: () => { acctSettings().auto = true; save({ silent: true, localOnly: true }); closeModal(); acctSweep().then(() => toast('已備份到帳號')); },
+      no: () => { acctSettings().auto = false; save({ silent: true, localOnly: true }); closeModal(); },
+    });
+  }
+
+  /* --- 帳號視窗：登入／登出、邀請、雲端裡的旅程 --- */
+  function acctBoxHtml() {
+    const cfg = acctCfg();
+    if (!A.user) {
+      if (!cfg) return '';
+      return '<button class="opt-row" data-mact="login"><span class="opt-ic">' + I('cloud') + '</span><span class="opt-t"><b>用 Google 帳號登入</b><small>雲端備份、換手機找回、分享旅程給朋友；不登入也能照常使用</small></span><span class="opt-go">' + I('next') + '</span></button>';
+    }
+    let h = '<div class="acct-head"><span class="acct-ic">' + I('cloud') + '</span><span class="sync-t"><b>' + esc(A.user.email) + '</b><small>已登入 · 旅程會備份到帳號</small></span><button class="btn sm ghost" data-mact="logout">登出</button></div>';
+    if (A.invites.length) {
+      h += '<label class="lbl">分享給你的旅程（' + A.invites.length + '）</label><div class="sync-list">' + A.invites.map((v) =>
+        '<div class="sync-row"><span class="sync-t"><b>' + esc(v.name || '（沒有名稱）') + '</b><small>' + esc(v.ownerEmail) + ' 邀請你</small></span>' +
+        '<button class="btn sm ghost" data-mact="decline" data-id="' + esc(v.id) + '">婉拒</button><button class="btn sm primary" data-mact="accept" data-id="' + esc(v.id) + '">加入</button></div>').join('') +
+        '</div><div class="muted small">不認識寄件人就按婉拒；加入後才會下載行程內容。</div>';
+    }
+    const hidden = Object.values(A.docs).filter((d) => !S.data.trips.some((t) => t.id === d.id));
+    if (hidden.length) {
+      h += '<label class="lbl">只在雲端、不在這台（' + hidden.length + '）</label><div class="sync-list">' + hidden.map((d) =>
+        '<div class="sync-row"><span class="sync-t"><b>' + esc(d.name || '（沒有名稱）') + '</b><small>' + (d.isOwner ? '我的' : esc(d.ownerEmail) + ' 分享') + '</small></span><button class="btn sm" data-mact="fetch" data-id="' + esc(d.id) + '">下載到這台</button></div>').join('') + '</div>';
+    }
+    h += '<label class="check"><input type="checkbox" id="acctAuto"' + (acctSettings().auto ? ' checked' : '') + '> 新旅程自動備份到帳號</label>';
+    return h;
+  }
+  function refreshAcctBox() { const b = $('#acctBox'); if (b) b.innerHTML = acctBoxHtml(); }
+  /** 帳號相關按鈕（設定視窗、帳號視窗共用） */
+  function acctActs() {
+    return {
+      login: () => acctLogin(),
+      logout: () => acctLogoutModal(),
+      accept: (b) => acctAccept(b.dataset.id),
+      decline: (b) => acctDecline(b.dataset.id),
+      fetch: (b) => { delete acctHidden()[b.dataset.id]; acctRefetch(); },
+    };
+  }
+  function acctModal() {
+    acctPreload();
+    openModal('<h3>帳號</h3><div id="acctBox">' + (acctBoxHtml() || '<p class="muted">這台還沒有 Firebase 設定，暫時不能登入。</p>') + '</div><div class="row end" style="margin-top:10px"><button class="btn" data-mact="close">關閉</button></div>', acctActs());
+  }
+  function acctRefetch() { if (A.user) { TA().watchMine(onAcctMine, () => {}); } }
+  async function acctAccept(id) {
+    const v = A.invites.find((x) => x.id === id); if (!v) return;
+    try { await TA().join(id); A.invites = A.invites.filter((x) => x.id !== id); delete acctHidden()[id]; toast('已加入「' + (v.name || '旅程') + '」，下載中…', 4000); refreshAcctBox(); }
+    catch (e) { toast('加入失敗：' + acctErrText(e), 6000); }
+  }
+  function acctDecline(id) {
+    const v = A.invites.find((x) => x.id === id); if (!v) return;
+    confirmModal('婉拒這個邀請？', '「' + esc(v.name || '旅程') + '」（' + esc(v.ownerEmail) + ' 邀請）。婉拒後對方要重新邀請你才看得到。', '婉拒', async () => {
+      try { await TA().leave(id); A.invites = A.invites.filter((x) => x.id !== id); toast('已婉拒'); } catch (e) { toast('失敗：' + acctErrText(e), 6000); }
+    });
+  }
+  function acctLogoutModal() {
+    const mine = S.data.trips.filter((t) => t.acct);
+    openModal('<h3>登出 ' + esc(A.user.email) + '？</h3><p>雲端的旅程不會刪除，之後登入就會回來。' + (mine.length ? '這台上的 ' + mine.length + ' 趟帳號旅程要留著嗎？' : '') + '</p>' +
+      '<div class="row gap end wrap">' + (mine.length ? '<button class="btn danger" data-mact="wipe">登出並移除這台的帳號旅程</button>' : '') + '<button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">登出</button></div>', {
+      ok: () => acctLogout(false), wipe: () => acctLogout(true),
+    });
+  }
+  async function acctLogout(wipe) {
+    try { await TA().signOut(); } catch (e) { /* 照樣登出本機狀態 */ }
+    acctSettings().on = false; acctSettings().asked = false;
+    if (wipe) {
+      S.data.trips = S.data.trips.filter((t) => !t.acct);
+      if (!S.data.trips.length) S.data.trips.push(C.newTrip('我的旅程'));
+      if (!S.data.trips.some((t) => t.id === S.data.current)) S.data.current = S.data.trips[0].id;
+    }
+    acctEnd(); closeModal(); save({ silent: true, localOnly: true }); renderAll(true); toast('已登出');
+  }
+  function confirmModal(title, html, okLabel, fn, danger) {
+    openModal('<h3>' + title + '</h3><p>' + html + '</p><div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn ' + (danger ? 'danger' : 'primary') + '" data-mact="ok">' + okLabel + '</button></div>', {
+      ok: () => { closeModal(); fn(); },
+    });
+  }
+
+  /* --- 分享視窗裡的帳號區：成員、邀請、退出 --- */
+  const inviteUrl = () => {
+    const cfg = acctCfg();
+    return baseUrl() + '?invite=1' + (cfg && !TA().BUILTIN ? '#fb=' + C.b64urlEncode(new TextEncoder().encode(JSON.stringify(cfg))) : '');
+  };
+  function acctSharePart(t) {
+    if (!acctCfg()) return '';
+    if (!A.user) return '<label class="lbl">' + I('cloud') + ' 分享給朋友</label><p class="muted small">登入 Google 帳號後，可以把這趟分享給朋友的 Gmail：對方登入後才看得到，你可以隨時移除。</p><button class="btn block" data-mact="acctLogin">用 Google 帳號登入</button><hr>';
+    if (!t.acct) return '<label class="lbl">' + I('cloud') + ' 分享給朋友</label><p class="muted small">先把這趟放進你的帳號（' + esc(A.user.email) + '），才能邀請朋友。</p><button class="btn primary block" data-mact="acctUp">上傳到我的帳號</button>' + (t.synced ? '<div class="muted small">這趟目前用舊版共同編輯連結同步；上傳後改用帳號同步，舊連結的人要改用邀請。</div>' : '') + '<hr>';
+    const d = A.docs[t.id];
+    if (!d) return '<label class="lbl">' + I('cloud') + ' 分享給朋友</label><p class="muted small">讀取成員名單中…</p><hr>';
+    let h = '<label class="lbl">' + I('cloud') + ' 一起編輯的人（' + d.members.length + '）</label><div class="sync-list">' +
+      d.members.map((m) => '<div class="sync-row"><span class="sync-t"><b>' + esc(m.email || '（未知）') + '</b><small>' + (m.owner ? '擁有者' : '成員') + (m.uid === A.user.uid ? ' · 我' : '') + '</small></span>' +
+        (d.isOwner && !m.owner ? '<button class="btn sm ghost" data-mact="acctKick" data-uid="' + esc(m.uid) + '">移除</button>' : '') + '</div>').join('') +
+      d.pending.map((e) => '<div class="sync-row pending"><span class="sync-t"><b>' + esc(e) + '</b><small>已邀請，等對方登入加入</small></span>' +
+        (d.isOwner ? '<button class="btn sm ghost" data-mact="acctUninvite" data-email="' + esc(e) + '">取消邀請</button>' : '') + '</div>').join('') + '</div>';
+    if (d.isOwner) {
+      h += '<label class="lbl">邀請朋友（對方的 Google 帳號 email）</label><div class="row gap"><input id="acctInv" type="email" inputmode="email" autocomplete="off" autocapitalize="off" spellcheck="false" placeholder="friend@gmail.com" class="grow"><button class="btn" data-mact="acctInvite">邀請</button></div>' +
+        (d.pending.length ? '<button class="btn sm" data-mact="acctLink">' + I('copy') + ' 複製邀請連結（傳給對方）</button>' : '');
+    } else {
+      h += '<div class="muted small">由 ' + esc(d.ownerEmail) + ' 分享。</div><button class="btn sm ghost" data-mact="acctLeave">退出這趟（這台保留副本）</button>';
+    }
+    return h + '<hr>';
+  }
+  function acctShareActs(t) {
+    const again = () => { if (!$('#modal').hidden) shareModal(); };
+    return {
+      acctLogin: () => acctLogin(),
+      acctUp: async () => { if (await acctUpload(t)) again(); },
+      acctInvite: () => {
+        const raw = ($('#acctInv') || {}).value || '';
+        const e = TA().ops.normEmail(raw);
+        if (!e) { toast('email 格式不對'); return; }
+        const d = A.docs[t.id];
+        if (d && d.members.some((m) => m.email === e)) { toast('對方已經是成員'); return; }
+        // 打錯 email 的話，擁有那個 email 的人會看到這趟：一定要確認
+        openModal('<h3>確認邀請</h3><p>要把「' + esc(t.name) + '」分享給</p><p class="acct-email">' + esc(e) + '</p><p class="muted small">請確認 email 沒打錯：擁有這個 email 的人登入後就能看到並編輯這趟行程（地點、住宿、航班、備註）。之後可以隨時移除。</p>' +
+          '<div class="row gap end"><button class="btn" data-mact="back">返回修改</button><button class="btn primary" data-mact="ok">邀請</button></div>', {
+          back: () => shareModal(),
+          ok: async () => {
+            try { await TA().invite(t.id, e); toast('已邀請 ' + e); acctInvitedModal(e); }
+            catch (err) { toast('邀請失敗：' + acctErrText(err), 6000); shareModal(); }
+          },
+        });
+      },
+      acctLink: () => copyText(inviteUrl()),
+      acctKick: (b) => {
+        const m = (A.docs[t.id] || { members: [] }).members.find((x) => x.uid === b.dataset.uid); if (!m) return;
+        confirmModal('移除 ' + esc(m.email) + '？', '對方之後看不到這趟的更新（他手機上已下載的副本會留著）。要再分享得重新邀請。', '移除', async () => {
+          try { await TA().removeMember(t.id, m.uid); toast('已移除'); } catch (e) { toast('移除失敗：' + acctErrText(e), 6000); }
+          shareModal();
+        }, true);
+      },
+      acctUninvite: (b) => {
+        const e = b.dataset.email;
+        confirmModal('取消邀請？', esc(e) + ' 將看不到這個邀請。', '取消邀請', async () => {
+          try { await TA().cancelInvite(t.id, e); toast('已取消邀請'); } catch (err) { toast('失敗：' + acctErrText(err), 6000); }
+          shareModal();
+        }, true);
+      },
+      acctLeave: () => {
+        confirmModal('退出「' + esc(t.name) + '」？', '退出後不再收到更新，也不能再改雲端的這趟；這台上的副本會留著，變成只在這台的旅程。', '退出', async () => {
+          try { await TA().leave(t.id); t.acct = false; t.localOnly = true; save({ silent: true }); toast('已退出，副本留在這台'); renderTripSelect(); updateBadge(); }
+          catch (e) { toast('退出失敗：' + acctErrText(e), 6000); }
+        }, true);
+      },
+    };
+  }
+  function acctInvitedModal(e) {
+    const link = inviteUrl();
+    openModal('<h3>已邀請 ' + esc(e) + '</h3><p>把這個連結傳給對方，請他用 <b>' + esc(e) + '</b> 這個 Google 帳號登入，就會看到邀請。</p>' +
+      '<div class="row gap"><input readonly value="' + esc(link) + '" class="grow" id="invLink"><button class="btn sm" data-mact="copy">複製</button>' + (navigator.share ? '<button class="btn sm" data-mact="native">分享…</button>' : '') + '</div>' +
+      '<div class="row end" style="margin-top:10px"><button class="btn primary" data-mact="back">完成</button></div>', {
+      copy: () => copyText(link),
+      native: () => navigator.share({ title: '旅遊地圖邀請', text: '我把旅程分享給你了，用 ' + e + ' 登入就看得到：', url: link }).catch(() => {}),
+      back: () => shareModal(),
+    });
+  }
+  /** 打開邀請連結：記下 Firebase 設定，請對方登入 */
+  function acctFromInviteLink(hash) {
+    const hm = (hash || '').match(/^#fb=([A-Za-z0-9_-]+)/);
+    if (hm && !acctCfg()) {
+      try { const cfg = SY.parseConfig(JSON.parse(new TextDecoder().decode(C.b64urlDecode(hm[1])))); if (cfg) { acctSettings().cfg = cfg; save({ silent: true, localOnly: true }); } } catch (e) { /* 壞掉就照常 */ }
+    }
+    acctPreload();
+    if (A.user) { acctModal(); return; }
+    if (!acctCfg()) { modalMsg('邀請連結不完整', '連結缺少登入設定，請對方重新複製邀請連結。'); return; }
+    openModal('<h3>有人分享旅程給你</h3><p>用被邀請的那個 Google 帳號登入，就會看到邀請，按「加入」後下載行程。</p><p class="muted small">不登入也能照常使用這個 App；行程存在這台。</p>' +
+      '<div class="row gap end"><button class="btn" data-mact="close">稍後</button><button class="btn primary" data-mact="login">用 Google 帳號登入</button></div>', { login: () => acctLogin() });
   }
 
   /* ---------- 設定 ---------- */
@@ -2381,64 +2717,6 @@
       catch (e) { x.synced = false; toast('恢復同步失敗：' + e.message); }
     } });
   }
-  /* ---------- 試驗：Google 登入能不能在這台用（帳號版前的小樣；不讀寫任何行程） ---------- */
-  const LT_KEY = 'tm_logintest_redirect';
-  const isStandalone = () => !!(navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
-  async function loginTestApp() {
-    const base = settings().fbConfig; if (!base) throw new Error('還沒設定 Firebase');
-    // 只為了載入 Firebase 程式；登入測試用另一個獨立的 app，不動到原本的同步連線（同步連不上也照測）
-    try { await SY.init(base); } catch (e) { if (!window.firebase) throw e; }
-    // 舊的設定可能沒有 authDomain（匿名同步用不到，Google 登入一定要）：補上 Firebase 預設的 <projectId>.firebaseapp.com
-    const cfg = Object.assign({}, base);
-    if (!cfg.authDomain && cfg.projectId) cfg.authDomain = cfg.projectId + '.firebaseapp.com';
-    const name = 'trip-logintest-' + (cfg.authDomain || 'x');
-    return firebase.apps.find((a) => a.name === name) || firebase.initializeApp(cfg, name);
-  }
-  function loginTestReport(mode, ok, detail) {
-    const ua = navigator.userAgent;
-    const env = (isStandalone() ? '主畫面 App' : '瀏覽器') + ' · ' + (/iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : '電腦');
-    const txt = 'Google 登入測試 v' + VERSION + '\n方式：' + mode + '\n環境：' + env + '\n結果：' + (ok ? '成功' : '失敗') + '\n' + detail;
-    openModal('<h3>' + (ok ? '登入測試成功' : '登入測試失敗') + '</h3><textarea class="textout" readonly id="ltOut">' + esc(txt) + '</textarea>' +
-      '<p class="muted small">測試完已自動登出，不會改到任何行程。把這段複製貼給 Claude。</p>' +
-      '<div class="row gap end"><button class="btn" data-mact="close">關閉</button><button class="btn primary" data-mact="copy">複製結果</button></div>', { copy: () => copyText(txt) });
-  }
-  function loginTestErr(e) { return '錯誤：' + ((e && e.code) || '') + ' ' + ((e && e.message) || String(e)).slice(0, 200); }
-  const ltUser = (u) => '帳號：' + (u.email || '（沒有 email）') + (u.emailVerified ? '（已驗證）' : '（未驗證）');
-  async function loginTestRun(mode) {
-    let app;
-    try { app = await loginTestApp(); } catch (e) { loginTestReport(mode, false, loginTestErr(e)); return; }
-    const auth = app.auth(), prov = new firebase.auth.GoogleAuthProvider();
-    prov.setCustomParameters({ prompt: 'select_account' });
-    if (mode === '跳轉') {
-      try { localStorage.setItem(LT_KEY, String(Date.now())); await auth.signInWithRedirect(prov); }
-      catch (e) { localStorage.removeItem(LT_KEY); loginTestReport(mode, false, loginTestErr(e)); }
-      return;
-    }
-    try { const r = await auth.signInWithPopup(prov); loginTestReport(mode, true, ltUser(r.user)); }
-    catch (e) { loginTestReport(mode, false, loginTestErr(e)); }
-    try { await auth.signOut(); } catch (e) { /* 忽略 */ }
-  }
-  async function loginTestResume() {
-    const t0 = +localStorage.getItem(LT_KEY); if (!t0) return;
-    localStorage.removeItem(LT_KEY);
-    if (Date.now() - t0 > 10 * 60 * 1000) return;
-    let app; try { app = await loginTestApp(); } catch (e) { loginTestReport('跳轉', false, loginTestErr(e)); return; }
-    const auth = app.auth();
-    try {
-      const r = await auth.getRedirectResult();
-      if (r && r.user) loginTestReport('跳轉', true, ltUser(r.user));
-      else loginTestReport('跳轉', false, '回到 App 後沒有拿到登入結果（可能是瀏覽器擋第三方儲存空間，或跳到 Safari 登入後沒有回到這個 App）');
-    } catch (e) { loginTestReport('跳轉', false, loginTestErr(e)); }
-    try { await auth.signOut(); } catch (e) { /* 忽略 */ }
-  }
-  function loginTestModal() {
-    openModal('<h3>測試 Google 登入（試驗）</h3><p class="muted small">準備做「登入帳號、只看自己的旅程、分享給朋友」之前，先確認這台能不能用 Google 登入。兩種方式各按一次；測完自動登出，不會讀寫任何行程。</p>' +
-      '<button class="btn block" data-mact="popup">方式一：彈出視窗登入</button><button class="btn block" data-mact="redirect" style="margin-top:8px">方式二：跳轉登入</button>' +
-      '<div class="row end" style="margin-top:10px"><button class="btn" data-mact="close">關閉</button></div>', {
-      popup: () => { closeModal(); loginTestRun('彈出視窗'); },
-      redirect: () => { closeModal(); loginTestRun('跳轉'); },
-    });
-  }
   function settingsModal() {
     const s = settings(), t = trip();
     const nPl = t.places.length, nIn = t.places.filter((p) => p.day > 0).length;
@@ -2446,6 +2724,7 @@
       '<div id="sSummary" class="muted" style="font-size:13px;margin:4px 0 -4px">' + (t.days | 0) + ' 天 · ' + nPl + ' 個地點 · 已排入 ' + nIn + ' 個</div>' +
       '<button class="opt-row" data-act="openWish" style="margin-top:10px"><span class="opt-ic">' + I('wish') + '</span><span class="opt-t"><b>許願給 Claude</b><small>想改什麼直接寫，自動修改上線</small></span><span class="opt-go">' + I('next') + '</span></button>' +
       '<div class="row gap" style="margin-top:8px"><button class="btn grow" data-act="scanPair">' + I('camera') + ' 掃描配對 QR code</button>' + (s.fbConfig ? '<button class="btn grow" data-act="pairOpen">' + I('cloud') + ' 配對其他裝置</button>' : '') + '</div>' +
+      '<div id="acctBox" style="margin-top:8px">' + acctBoxHtml() + '</div>' +
       '<div id="syncList">' + syncListHtml() + '</div>' +
       '<label class="lbl">旅程名稱</label><div class="row gap"><input id="sName" value="' + esc(t.name) + '" class="grow"></div>' +
       '<label class="lbl">' + I('theme') + ' 這趟旅程的主題風格（點一下預覽）</label>' + themePicker(t.theme || 'auto') +
@@ -2460,9 +2739,10 @@
       '<label class="lbl">' + I('nav') + ' 導航用哪個地圖 App</label><select id="sNav">' + [['ask', '每次詢問'], ['apple', 'Apple 地圖'], ['google', 'Google 地圖']].map(([v, l]) => '<option value="' + v + '"' + ((s.navApp || 'ask') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
       '<label class="check"><input type="checkbox" id="sPhotos"' + (s.photos !== false ? ' checked' : '') + '> 顯示地點照片（維基百科；有 Google 金鑰時用 Google 補）</label>' +
       '<label class="lbl">地圖樣式</label><select id="sTiles">' + [['auto', '自動（跟隨深色模式）'], ['osm', 'OpenStreetMap 標準（當地文字）'], ['carto', 'CARTO 清爽版'], ['dark', 'CARTO 深色']].map(([v, l]) => '<option value="' + v + '"' + (s.tiles === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
-      '<div class="row gap wrap" style="margin-top:10px"><button class="btn sm" data-mact="help">' + I('text') + ' 使用說明</button>' + (s.fbConfig ? '<button class="btn sm" data-mact="loginTest">' + I('cloud') + ' 測試 Google 登入（試驗）</button>' : '') + '<button class="btn sm" data-mact="clearCache">清除路線快取</button><button class="btn sm" data-mact="update">' + I('undo') + ' 檢查更新並重新整理</button><a class="btn sm" href="https://github.com/kensu-1219/trip-map/issues/new?template=claude-request.yml" target="_blank" rel="noopener">' + I('text') + ' 請 Claude 修改</a></div>' +
-      '<div class="muted small">版本 ' + VERSION + ' · <a href="https://github.com/kensu-1219/trip-map/blob/main/CHANGELOG.md" target="_blank" rel="noopener">更新紀錄</a> · 資料存在這台裝置的瀏覽器' + (t.synced ? '＋Firebase' : '') + '</div>' +
+      '<div class="row gap wrap" style="margin-top:10px"><button class="btn sm" data-mact="help">' + I('text') + ' 使用說明</button>' + '<button class="btn sm" data-mact="clearCache">清除路線快取</button><button class="btn sm" data-mact="update">' + I('undo') + ' 檢查更新並重新整理</button><a class="btn sm" href="https://github.com/kensu-1219/trip-map/issues/new?template=claude-request.yml" target="_blank" rel="noopener">' + I('text') + ' 請 Claude 修改</a></div>' +
+      '<div class="muted small">版本 ' + VERSION + ' · <a href="https://github.com/kensu-1219/trip-map/blob/main/CHANGELOG.md" target="_blank" rel="noopener">更新紀錄</a> · 資料存在這台裝置的瀏覽器' + (t.acct && A.user ? '＋你的帳號' : t.synced ? '＋Firebase' : '') + '</div>' +
       '<div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">儲存</button></div>', {
+      ...acctActs(),
       update: () => checkUpdate(true),
       unsync: (b) => b && stopTripSync(b.dataset.id),
       testKey: async () => {
@@ -2503,19 +2783,31 @@
       newTrip: () => { askText('新旅程', '旅程名稱', '', (name) => { const n = C.newTrip(name || '新旅程'); S.data.trips.push(n); S.data.current = n.id; save(); renderAll(true); }); },
       dupTrip: () => { const n = C.sanitizeTrip(JSON.parse(JSON.stringify(t))); n.id = C.uid(); n.name = t.name + '（副本）'; S.data.trips.push(n); S.data.current = n.id; closeModal(); save(); renderAll(); },
       delTrip: () => {
-        openModal('<h3>刪除「' + esc(t.name) + '」？</h3><p>這趟旅程的 ' + t.places.length + ' 個地點會從這台裝置刪除，無法復原。建議先到「分享」下載備份。</p><div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn danger" data-mact="ok">刪除</button></div>', {
-          ok: () => {
-            SY.stop(t.id);
-            S.data.trips = S.data.trips.filter((x) => x !== t);
-            if (!S.data.trips.length) S.data.trips.push(C.newTrip('我的旅程'));
-            S.data.current = S.data.trips[0].id; closeModal(); save(); renderAll(true);
+        const d = t.acct && A.user ? A.docs[t.id] : null;
+        const gone = () => {
+          SY.stop(t.id); clearTimeout(A.pushT[t.id]); delete A.pushT[t.id];
+          S.data.trips = S.data.trips.filter((x) => x !== t);
+          if (!S.data.trips.length) S.data.trips.push(C.newTrip('我的旅程'));
+          S.data.current = S.data.trips[0].id; closeModal(); save(); renderAll(true);
+        };
+        const others = d ? d.members.length - 1 + d.pending.length : 0;
+        openModal('<h3>刪除「' + esc(t.name) + '」？</h3><p>這趟旅程的 ' + t.places.length + ' 個地點會從這台裝置刪除。建議先到「分享」下載備份。</p>' +
+          (d ? '<p class="muted small">這趟有放在你的帳號' + (others ? '，跟 ' + others + ' 人共用' : '') + '。只刪這台的話，雲端保留，之後可在設定的帳號區再下載。</p>' : '') +
+          '<div class="row gap end wrap"><button class="btn" data-mact="close">取消</button>' +
+          (d && d.isOwner ? '<button class="btn danger" data-mact="cloud">連雲端一起刪除</button>' : '') +
+          '<button class="btn danger" data-mact="ok">' + (d ? '只刪這台' : '刪除') + '</button></div>', {
+          ok: () => { if (d) acctHidden()[t.id] = Date.now(); gone(); },
+          cloud: () => {
+            confirmModal('從帳號永久刪除？', '「' + esc(t.name) + '」會從雲端刪除' + (others ? '，共用的 ' + others + ' 人之後收不到更新（他們手機上已下載的副本會留著）' : '') + '。無法復原。', '永久刪除', async () => {
+              try { await TA().remove(t.id); t.acct = false; gone(); toast('已刪除'); } catch (e) { toast('刪除失敗：' + acctErrText(e), 6000); }
+            }, true);
           },
         });
       },
       help: () => helpModal(),
-      loginTest: () => { closeModal(); loginTestModal(); },
       clearCache: () => { SV.clearRouteCache(); S.legs = {}; S.requested.clear(); toast('已清除'); renderAll(); },
     });
+    acctPreload();
   }
 
   /* ---------- Modal / Toast ---------- */
@@ -2699,7 +2991,7 @@
 
   /* ================= 綁定事件 ================= */
   function renderTripSelect() {
-    $('#tripSelect').innerHTML = S.data.trips.map((t) => '<option value="' + t.id + '"' + (t.id === S.data.current ? ' selected' : '') + '>' + (t.synced ? '⟲ ' : '') + esc(t.name) + '（' + t.places.length + '）</option>').join('') + '<option value="__new">＋ 新增旅程…</option>';
+    $('#tripSelect').innerHTML = S.data.trips.map((t) => '<option value="' + t.id + '"' + (t.id === S.data.current ? ' selected' : '') + '>' + (t.acct ? '☁ ' : t.synced ? '⟲ ' : '') + esc(t.name) + '（' + t.places.length + '）</option>').join('') + '<option value="__new">＋ 新增旅程…</option>';
   }
   let lastTripId = '';
   function renderAll(fit) {
@@ -2726,6 +3018,8 @@
       S.data.current = e.target.value; S.ui.dayFilter = todayIndex(trip()) || 0; S.ui.measure = { a: '', b: '' }; S.ui.catFilter = ''; save({ silent: true }); renderAll(true); fixAirportSpots(trip());
     });
     $('#btnSettings').addEventListener('click', settingsModal);
+    $('#syncBadge').addEventListener('click', () => { if (trip().acct || A.invites.length) acctModal(); });
+    document.addEventListener('change', (e) => { if (e.target && e.target.id === 'acctAuto') { acctSettings().auto = e.target.checked; save({ silent: true, localOnly: true }); if (e.target.checked) acctSweep(); } });
     $('#btnShare').addEventListener('click', shareModal);
     $('#btnFit').addEventListener('click', () => fitTo(allPoints(trip())));
     $('#btnLocate').addEventListener('click', locate);
@@ -2935,6 +3229,10 @@
       S.ui.extAdd = true;
       switchTab('add');
       setTimeout(() => { const ai = $('#addInput'); if (ai) { ai.value = txt; handleAddInput(); } }, 50);
+    } else if (params.get('invite')) {
+      const h = location.hash;
+      history.replaceState(null, '', baseUrl());
+      acctFromInviteLink(h);
     } else if (params.get('join') || params.get('pair')) {
       const link = location.href;
       history.replaceState(null, '', baseUrl());
@@ -2951,7 +3249,7 @@
     renderAll(true);
     handleIncoming();
     startSync();
-    loginTestResume();
+    acctStart();
     setTimeout(() => fixAirportSpots(trip()), 1500);
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {
@@ -2970,7 +3268,7 @@
     // 旅行中：預設只看今天
     { const d = todayIndex(trip()); if (d) { S.ui.dayFilter = d; renderAll(true); } }
     window.addEventListener('online', () => { S.requested.clear(); scheduleRender(); });
-    window.TripApp = { S, trip, renderAll, C, tripText: () => tripText(trip()), undo, get map() { return map; } }; // 方便除錯與測試
+    window.TripApp = { S, A, trip, save, renderAll, C, tripText: () => tripText(trip()), undo, get map() { return map; } }; // 方便除錯與測試
   }
   start();
 })();

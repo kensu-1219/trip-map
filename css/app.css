@@ -932,3 +932,19 @@ html[data-theme="nier"] .pair-qr, html[data-theme="nier"] .scan-box { border-rad
 html[data-style="modern"] .sync-row { border: 0; box-shadow: inset 0 0 0 1px var(--hair); border-radius: 14px; }
 html[data-theme="illust"] .sync-row { border: 0; border-radius: 16px; box-shadow: inset 0 0 0 1.5px var(--line), 3px 3px 0 #ecdcbd; }
 html[data-theme="nier"] .sync-row { border-radius: 0; border-color: var(--hair); }
+
+/* 帳號版：登入狀態、成員名單、邀請確認 */
+.acct-head { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); }
+.acct-head .btn { flex: none; white-space: nowrap; }
+.acct-ic { flex: none; display: inline-flex; color: var(--pri); }
+.sync-row.pending { border-style: dashed; }
+.sync-row.pending .sync-t b { font-weight: 500; }
+.acct-email { font: 600 17px var(--sans); word-break: break-all; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); margin: 6px 0; }
+#acctInv { font-size: 16px; }
+#syncBadge { cursor: pointer; }
+html[data-style="modern"] .acct-head, html[data-style="modern"] .acct-email { border: 0; box-shadow: inset 0 0 0 1px var(--hair); border-radius: 14px; }
+html[data-theme="illust"] .acct-head { border: 0; border-radius: 16px; box-shadow: inset 0 0 0 1.5px var(--line), 3px 3px 0 #ecdcbd; }
+html[data-theme="nier"] .acct-head, html[data-theme="nier"] .acct-email { border-radius: 0; border-color: var(--hair); }
+html[data-style="modern"] .sync-row.pending { box-shadow: inset 0 0 0 1px var(--hair); border: 1px dashed var(--hair); }
+.sync-row .sync-t { overflow: hidden; }
+.sync-row .sync-t b, .sync-row .sync-t small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
