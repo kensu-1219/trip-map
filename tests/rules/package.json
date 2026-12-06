@@ -1,0 +1,14 @@
+{
+  "name": "trip-map-rules-test",
+  "private": true,
+  "type": "module",
+  "description": "Firestore 安全規則測試。需要 Java 11+。執行：cd tests/rules && npm ci && npm test",
+  "scripts": {
+    "test": "firebase emulators:exec --config ../../firebase.json --project demo-trip-map --only firestore \"node --test rules.test.mjs\""
+  },
+  "devDependencies": {
+    "@firebase/rules-unit-testing": "^6.0.0",
+    "firebase": "^13.0.0",
+    "firebase-tools": "^15.0.0"
+  }
+}

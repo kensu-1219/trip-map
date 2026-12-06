@@ -257,7 +257,9 @@ test('新欄位：分類、打卡、營業時間、花費、主題、清單 往�
   t.checklist = [{ t: '護照', done: true, g: '證件' }];
   t.places = [C.sanitizePlace({ name: '某地', lat: 35, lng: 139, cat: 'food', done: true, hours: '10:00-20:00', cost: 1200 })];
   const b = C.unpackTrip(JSON.parse(JSON.stringify(C.packTrip(t))));
-  assert.equal(b.theme, 'washi'); assert.equal(b.currency, '¥');
+  assert.equal(b.theme, 'auto', '主題配色不跟著分享'); assert.equal(b.currency, '¥');
+  assert.equal(C.packTrip(t).th, undefined);
+  assert.equal(C.unpackTrip({ ...C.packTrip(t), th: 'neon' }).theme, 'auto', '舊連結帶的主題不套用');
   assert.deepEqual(b.checklist, [{ t: '護照', done: true, g: '證件' }]);
   assert.equal(b.places[0].cat, 'food'); assert.equal(b.places[0].done, true); assert.equal(b.places[0].hours, '10:00-20:00'); assert.equal(b.places[0].cost, 1200);
   const z = C.sanitizeTrip({ theme: 'evil', places: [{ name: 'a', lat: 1, lng: 1, cat: 'xx', cost: -5 }] });
@@ -552,4 +554,50 @@ test('出門時間：起飛 − 報到 − 交通', () => {
   assert.strictEqual(C.leaveHomeMin('10:05', 150, 3600), 10 * 60 + 5 - 150 - 60);
   const f = C.sanitizeFlights({ out: [{ flight: 'JX850', from: { code: 'TPE', lat: 25, lng: 121, terminal: '1' }, to: { code: 'CTS', lat: 42.7, lng: 141.6, terminal: 'I' }, depDate: '2027-04-04', depTime: '10:05' }], ret: [{ flight: 'bad' }] });
   assert.strictEqual(f.out.length, 1); assert.strictEqual(f.ret.length, 0); assert.strictEqual(f.out[0].from.terminal, '1');
+});
+
+/* ---------- 帳號版：寫進 Firestore 的內容（要跟 firestore.rules 對得上；規則本身在 tests/rules 測） ---------- */
+const AO = require('../js/auth.js').ops;
+const seedDoc = () => ({
+  owner: 'uk', ownerEmail: 'ken@gmail.com',
+  members: { uk: 'ken@gmail.com', ua: 'ana@gmail.com' }, memberUids: ['uk', 'ua'],
+  memberEmails: ['ken@gmail.com', 'ana@gmail.com', 'bob@gmail.com'], data: '{"name":"京都"}', updatedAt: 5, by: 'uk',
+});
+test('帳號版：email 正規化、旅程代碼', () => {
+  assert.strictEqual(AO.normEmail('  Bob@Gmail.COM '), 'bob@gmail.com');
+  for (const bad of ['', 'bob', 'bob@gmail', 'a b@gmail.com', 'x'.repeat(250) + '@g.co', null]) assert.strictEqual(AO.normEmail(bad), '', String(bad));
+  assert.ok(AO.validId('abcdef123456')); assert.ok(!AO.validId('ABCdef123456')); assert.ok(!AO.validId('abc'));
+});
+test('帳號版：新建只有自己、改內容只動四個欄位', () => {
+  const c = AO.create('{}', 12.6, 'uk', 'ken@gmail.com', 'TS');
+  assert.deepStrictEqual(c, { owner: 'uk', ownerEmail: 'ken@gmail.com', members: { uk: 'ken@gmail.com' }, memberUids: ['uk'], memberEmails: ['ken@gmail.com'], data: '{}', updatedAt: 13, by: 'uk', savedAt: 'TS' });
+  assert.deepStrictEqual(Object.keys(AO.content('{}', 1, 'ua', 'TS')).sort(), ['by', 'data', 'savedAt', 'updatedAt']);
+});
+test('帳號版：邀請、取消邀請、移除成員', () => {
+  const d = seedDoc();
+  assert.deepStrictEqual(AO.invite(d, 'Eve@Gmail.com'), { memberEmails: ['ken@gmail.com', 'ana@gmail.com', 'bob@gmail.com', 'eve@gmail.com'] });
+  assert.strictEqual(AO.invite(d, 'bob@gmail.com'), null);
+  assert.throws(() => AO.invite(d, 'nope'));
+  assert.throws(() => AO.invite({ ...d, memberEmails: Array.from({ length: 20 }, (_, i) => i + '@g.co') }, 'eve@gmail.com'));
+  assert.deepStrictEqual(AO.cancelInvite(d, 'bob@gmail.com'), { memberEmails: ['ken@gmail.com', 'ana@gmail.com'] });
+  assert.throws(() => AO.cancelInvite(d, 'ana@gmail.com'), /已經加入/);
+  assert.deepStrictEqual(AO.removeMember(d, 'ua'), { members: { uk: 'ken@gmail.com' }, memberUids: ['uk'], memberEmails: ['ken@gmail.com', 'bob@gmail.com'] });
+  assert.throws(() => AO.removeMember(d, 'uk'));
+  assert.strictEqual(AO.removeMember(d, 'nobody'), null);
+});
+test('帳號版：加入、退出、婉拒', () => {
+  const d = seedDoc();
+  assert.deepStrictEqual(AO.join(d, 'ub', 'bob@gmail.com'), { members: { uk: 'ken@gmail.com', ua: 'ana@gmail.com', ub: 'bob@gmail.com' }, memberUids: ['uk', 'ua', 'ub'] });
+  assert.strictEqual(AO.join(d, 'ua', 'ana@gmail.com'), null);
+  assert.deepStrictEqual(AO.leave(d, 'ua', 'ana@gmail.com'), { memberEmails: ['ken@gmail.com', 'bob@gmail.com'], members: { uk: 'ken@gmail.com' }, memberUids: ['uk'] });
+  assert.deepStrictEqual(AO.leave(d, 'ub', 'bob@gmail.com'), { memberEmails: ['ken@gmail.com', 'ana@gmail.com'] });
+  assert.throws(() => AO.leave(d, 'uk', 'ken@gmail.com'));
+  assert.strictEqual(AO.leave(d, 'ue', 'eve@gmail.com'), null);
+});
+test('帳號版：摘要（給介面用，不含行程內容）', () => {
+  const s = AO.summary('t1', seedDoc(), 'ub', 'bob@gmail.com');
+  assert.deepStrictEqual([s.name, s.isOwner, s.isMember, s.invited, s.ownerEmail], ['京都', false, false, true, 'ken@gmail.com']);
+  assert.deepStrictEqual(s.members.map((m) => m.email + (m.owner ? '*' : '')), ['ken@gmail.com*', 'ana@gmail.com']);
+  assert.deepStrictEqual(s.pending, ['bob@gmail.com']);
+  assert.strictEqual(AO.summary('t1', { ...seedDoc(), data: 'oops' }, 'uk', 'ken@gmail.com').name, '');
 });

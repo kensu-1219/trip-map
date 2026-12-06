@@ -1407,7 +1407,8 @@
       p: t.places.map((p) => [p.name, +p.lat.toFixed(6), +p.lng.toFixed(6), p.day, p.order, p.note || 0, p.locked ? 1 : 0, p.stay === 60 ? 0 : p.stay, p.url && p.url.length < 300 ? p.url : 0, p.cat || 0, p.hours || 0, p.cost || 0, p.done ? 1 : 0, p.hoursWeek || 0, p.photo && p.photo.src === 'wiki' ? [p.photo.url, p.photo.link] : 0, p.meal || 0]),
       ar: t.arrive ? [t.arrive.name, +t.arrive.lat.toFixed(6), +t.arrive.lng.toFixed(6), t.arriveTime || 0] : undefined,
       dp: t.depart ? [t.depart.name, +t.depart.lat.toFixed(6), +t.depart.lng.toFixed(6), t.departTime || 0] : undefined,
-      th: t.theme && t.theme !== 'auto' ? t.theme : undefined, cu: t.currency || undefined,
+      // 主題配色是各人自己的偏好，不放進分享連結
+      cu: t.currency || undefined,
       cl: t.checklist && t.checklist.length ? t.checklist.map((c) => [c.t, c.done ? 1 : 0, c.g || 0]) : undefined,
       fl: t.flights || undefined,
       bk: t.bookings && t.bookings.length ? t.bookings.map((b) => { const o = {}; for (const [k, v] of Object.entries(b)) if (v && k !== 'id') o[k] = v; return o; }) : undefined,
@@ -1430,7 +1431,7 @@
   }
   function unpackTrip(o) {
     const t = newTrip(o.n);
-    t.days = o.d; t.startDate = o.s || ''; t.dayStart = o.h || '09:00'; t.theme = o.th || 'auto'; t.currency = o.cu || '';
+    t.days = o.d; t.startDate = o.s || ''; t.dayStart = o.h || '09:00'; t.theme = 'auto'; /* 舊連結的 th 不套用 */ t.currency = o.cu || '';
     t.checklist = (o.cl || []).map((c) => ({ t: c[0], done: !!c[1], g: c[2] || '' }));
     t.bookings = o.bk || [];
     t.members = o.mb || ['我'];

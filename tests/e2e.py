@@ -401,9 +401,9 @@ with sync_playwright() as p:
     FAKE_SY = """(()=>{const S=window.TripSync;window.__fb=window.__fb||{};S.init=async()=>{};S.push=async(t)=>{window.__fb[t.id]=JSON.parse(JSON.stringify(t))};
       S.fetchOnce=async(id)=>{if(!window.__fb[id])throw new Error('not found');return JSON.parse(JSON.stringify(window.__fb[id]))};S.watch=()=>{};S.stop=()=>{};})()"""
     page2.evaluate(FAKE_SY)
-    page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.renderAll()})()")
+    page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.trip().theme='neon';TripApp.renderAll()})()")
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
-    check('設定裡有「測試 Google 登入（試驗）」', page2.locator('[data-mact=loginTest]').count() == 1)
+    check('Firebase 專案不在帳號版允許名單時，不顯示 Google 登入（防假邀請連結把旅程導到別人的專案）', page2.locator('#acctBox [data-mact=login]').count() == 0 and page2.evaluate("TripAuth.allowed({apiKey:'x',projectId:'trip-map-sync'}) && !TripAuth.allowed({apiKey:'x',projectId:'fake-proj'})"))
     check('設定裡有「掃描配對 QR code」和「配對其他裝置」', page2.locator('[data-act=scanPair]').count() == 1 and page2.locator('[data-act=pairOpen]').count() == 1)
     page2.click('[data-act=pairOpen]'); page2.wait_for_timeout(400)
     page2.click('[data-mact=all]'); page2.wait_for_timeout(1500)
@@ -419,15 +419,35 @@ with sync_playwright() as p:
     ids = page2.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
     check('QR code 讀得出來、帶了所有同步中的旅程', '?pair=' in qr_text and all(i in qr_text for i in ids) and '#fb=' in qr_text, qr_text[:80])
     fbdata = page2.evaluate("JSON.stringify(window.__fb)")
+    check('推上雲端的旅程不帶主題配色', page2.evaluate("Object.values(window.__fb).every(x=>x.theme==='auto')") and page2.evaluate("TripApp.S.data.trips.some(x=>x.synced&&x.theme&&x.theme!=='auto')"), page2.evaluate("TripApp.S.data.trips.map(x=>x.theme)"))
     page2.click('[data-mact=close]')
+    # 只換主題：不推給同行者、不更新時間
+    page2.evaluate("window.__photos=TripApp.S.data.settings.photos;TripApp.S.data.settings.photos=false")  # 關掉照片查詢（它查到照片會自己存檔推送）
+    page2.wait_for_timeout(4000)  # 先讓前面排隊中的照片查詢與推送送完
+    page2.evaluate("(()=>{const s=TripApp.trip();s.synced=true;window.__pushes=0;const p=TripSync.push;TripSync.push=async(t)=>{window.__pushes++;return p(t)};window.__ua=s.updatedAt})()")  # 關掉照片查詢，避免它自己存檔推送干擾
+    page2.click('#btnSettings'); page2.wait_for_timeout(200); page2.click('.themeopt[data-theme=washi]'); page2.click('[data-mact=ok]'); page2.wait_for_timeout(1800)
+    check('只換主題：存在本機、不推送、不更新時間', page2.evaluate("TripApp.trip().theme")=='washi' and page2.evaluate("window.__pushes")==0 and page2.evaluate("TripApp.trip().updatedAt===window.__ua"), str(page2.evaluate("[window.__pushes,TripApp.trip().theme]")))
+    page2.evaluate("TripApp.S.data.settings.photos=window.__photos")
     # 另一台裝置：在 App 裡貼上配對連結（相機掃到的內容一樣走這條）
     dev = br.new_context(viewport={'width': 393, 'height': 852}); dev.route('**/*', handle); pd = dev.new_page()
     pd.goto(BASE); pd.wait_for_timeout(1500)
     pd.evaluate(FAKE_SY); pd.evaluate(f"window.__fb={fbdata}")
+    pd.evaluate("TripSync.watch=(id,cb)=>{window.__w=window.__w||{};window.__w[id]=cb}")
     pd.click('#btnSettings'); pd.click('[data-act=scanPair]'); pd.wait_for_selector('#pairTxt')
     pd.fill('#pairTxt', qr_text); pd.click('[data-mact=paste]'); pd.wait_for_timeout(1500)
     got = pd.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
     check('另一台裝置配對後拿到全部同步旅程', sorted(got) == sorted(ids), str(got))
+    check('配對來的旅程用預設主題（不沿用另一台的配色）', pd.evaluate("TripApp.S.data.trips.filter(x=>x.synced).every(x=>x.theme==='auto')"))
+    # 同行者改了行程（雲端帶著別的主題）：內容更新、這台主題不變
+    pd.evaluate(f"(()=>{{const t=TripApp.S.data.trips.find(x=>x.id==='{ids[0]}');t.theme='tide';const r=JSON.parse(JSON.stringify(t));r.theme='neon';r.name='同行者改名';window.__w['{ids[0]}'](r,Date.now()+1e6)}})()")
+    pd.wait_for_timeout(300)
+    check('收到同行者更新：內容更新、自己的主題保留', pd.evaluate(f"(()=>{{const t=TripApp.S.data.trips.find(x=>x.id==='{ids[0]}');return t.name==='同行者改名'&&t.theme==='tide'}})()"))
+    # 別人傳來的 .json 備份：用預設主題
+    import json as _json, tempfile as _tf, os as _os
+    _other = pd.evaluate("(()=>{const t=JSON.parse(JSON.stringify(TripApp.S.data.trips[0]));t.id='otherpersontrip01';t.theme='neon';t.name='朋友的旅程';return t})()")
+    _p = _os.path.join(_tf.mkdtemp(), '朋友的旅程.json'); open(_p, 'w', encoding='utf-8').write(_json.dumps({'app': 'trip-map', 'trip': _other}, ensure_ascii=False))
+    pd.set_input_files('#fileInput', _p); pd.wait_for_timeout(800)
+    check('匯入別人的 .json：用預設主題', pd.evaluate("(()=>{const t=TripApp.S.data.trips.find(x=>x.name==='朋友的旅程');return !!t&&t.theme==='auto'})()"), str(pd.evaluate("TripApp.S.data.trips.map(x=>[x.name,x.theme])")))
     dev.close()
     # 設定裡列出這台同步中的旅程，可個別停止同步（可復原）
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
@@ -953,6 +973,138 @@ with sync_playwright() as p:
     check('風格底圖連不到時，自動退回一般地圖（不會一片空白）', fb[0] != '' and fb[1] > 0, str(fb))
     OFM['mode'] = 'ok'
     vctx.close()
+
+    # 15) 帳號版（Google 登入、備份、邀請、加入、移除）：Firebase 用記憶體假資料代替，跨重新整理保留
+    FAKE_AUTH = r"""(()=>{
+      const K='__fa', clone=(o)=>JSON.parse(JSON.stringify(o));
+      let st; try{st=JSON.parse(localStorage.getItem(K))}catch(e){} st=st||{docs:{},user:null};
+      const sv=()=>localStorage.setItem(K,JSON.stringify(st));
+      let mineCb=null, invCb=null;
+      const fire=()=>setTimeout(()=>{const u=st.user;if(!u)return;
+        if(mineCb)mineCb(Object.entries(st.docs).filter(([i,d])=>d.memberUids.includes(u.uid)).map(([id,d])=>({id,doc:clone(d),pending:false})),false);
+        if(invCb)invCb(Object.entries(st.docs).filter(([i,d])=>d.memberEmails.includes(u.email)&&!d.memberUids.includes(u.uid)).map(([id,d])=>({id,doc:clone(d)})));},0);
+      window.__FA={get st(){return st},set(fn){fn(st);sv();fire()},pushes:0,creates:0};
+      const perm=()=>{const e=new Error('Missing or insufficient permissions.');e.code='permission-denied';return e};
+      function wrap(real){
+        let loaded=false; const O=real.ops;
+        const need=()=>{if(!st.user)throw new Error('還沒登入');return st.user};
+        const tx=async(id,build)=>{const u=need();const d=st.docs[id];if(!d)throw new Error('找不到');const p=build(clone(d),u);if(p){Object.assign(d,p);sv();fire()}return !!p};
+        return {ops:O,BUILTIN:null,allowed:(c)=>!!(c&&['trip-map-sync','fake-proj'].includes(c.projectId)),get loaded(){return loaded},
+          init:async()=>{loaded=true;return true}, user:()=>st.user, onUser:()=>()=>{},
+          signIn:async()=>{st.user=window.__FA_NEXT||{uid:'uid_ken',email:'ken@gmail.com',name:'Ken'};sv();return st.user},
+          signOut:async()=>{mineCb=invCb=null;st.user=null;sv()},
+          create:async(t)=>{const u=need();window.__FA.creates++;if(st.docs[t.id])throw perm();st.docs[t.id]=O.create(JSON.stringify(t),t.updatedAt,u.uid,u.email,Date.now());sv();fire()},
+          push:async(t)=>{const u=need();const d=st.docs[t.id];if(!d||!d.memberUids.includes(u.uid))throw perm();window.__FA.pushes++;Object.assign(d,O.content(JSON.stringify(t),t.updatedAt,u.uid,Date.now()));sv();fire()},
+          invite:(id,e)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.invite(d,e)}),
+          cancelInvite:(id,e)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.cancelInvite(d,e)}),
+          removeMember:(id,x)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.removeMember(d,x)}),
+          join:(id)=>tx(id,(d,u)=>{if(!d.memberEmails.includes(u.email))throw perm();return O.join(d,u.uid,u.email)}),
+          leave:(id)=>tx(id,(d,u)=>O.leave(d,u.uid,u.email)),
+          remove:async(id)=>{const u=need();if(!st.docs[id]||st.docs[id].owner!==u.uid)throw perm();delete st.docs[id];sv();fire()},
+          fetchOne:async(id)=>clone(st.docs[id]),
+          watchMine:(cb)=>{mineCb=cb;fire()}, watchInvites:(cb)=>{invCb=cb;fire()}, stopAll:()=>{mineCb=invCb=null}};
+      }
+      let v; Object.defineProperty(window,'TripAuth',{configurable:true,get(){return v},set(x){v=wrap(x)}});
+    })()"""
+    FBCFG = "{apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'}"
+    actx = br.new_context(viewport={'width': 393, 'height': 852}, device_scale_factor=2, is_mobile=True, has_touch=True, locale='zh-TW')
+    actx.route('**/*', handle); actx.add_init_script(FAKE_AUTH)
+    ap = actx.new_page(); aerr = []
+    ap.on('pageerror', lambda e: aerr.append(str(e)))
+    ap.on('console', lambda m: aerr.append(m.text) if m.type == 'error' else None)
+    ap.goto(BASE); ap.wait_for_selector('.welcome'); ap.click('[data-act=sample]'); ap.wait_for_timeout(2000)
+    ap.evaluate("document.querySelectorAll('.banner [data-act=close], .banner .x').forEach(b=>b.click())")
+    ap.evaluate(f"(()=>{{TripApp.S.data.settings.fbConfig={FBCFG};TripApp.S.data.settings.photos=false;TripApp.renderAll()}})()")
+    ap.click('#btnSettings'); ap.wait_for_timeout(200)
+    check('帳號：設定裡有「用 Google 帳號登入」（不登入也能用）', ap.locator('#acctBox [data-mact=login]').count() == 1)
+    check('帳號：試驗用的「測試 Google 登入」已拿掉', ap.locator('[data-mact=loginTest]').count() == 0)
+    ap.screenshot(path=f'{OUT}/50_acct_login.png')
+    ap.click('#acctBox [data-mact=login]'); ap.wait_for_selector('[data-mact=yes]', timeout=5000)
+    check('帳號：第一次登入詢問要不要備份這台的旅程', '備份到帳號' in ap.locator('#modalBody').inner_text())
+    ap.screenshot(path=f'{OUT}/51_acct_offer.png')
+    ap.click('[data-mact=yes]'); ap.wait_for_timeout(800)
+    tid = ap.evaluate("TripApp.trip().id")
+    doc = ap.evaluate(f"__FA.st.docs['{tid}']")
+    check('帳號：全部備份 → 雲端有這趟、擁有者是自己、不帶主題與同步旗標', doc and doc['owner'] == 'uid_ken' and doc['memberEmails'] == ['ken@gmail.com'] and '"theme":"auto"' in doc['data'] and '"acct"' not in doc['data'] and '"synced"' not in doc['data'], str(doc and {k: v for k, v in doc.items() if k != 'data'}))
+    check('帳號：旅程選單標 ☁、右上顯示已備份', '☁' in ap.locator('#tripSelect').inner_text() and '已備份' in ap.locator('#syncBadge').inner_text(), ap.locator('#syncBadge').inner_text())
+    # 改內容 → 推上雲端；沒改內容的存檔（例如照片、機場校正）不推
+    ap.evaluate("__FA.pushes=0")
+    ap.click('#btnSettings'); ap.fill('#sName', '帳號測試旅程'); ap.click('[data-mact=ok]'); ap.wait_for_timeout(3500)  # 機場校正等存檔會把推送往後延
+    check('帳號：改名後推上雲端', ap.evaluate("__FA.pushes") == 1 and '帳號測試旅程' in ap.evaluate(f"__FA.st.docs['{tid}'].data"), str(ap.evaluate("__FA.pushes")))
+    ap.evaluate("(()=>{const t=TripApp.trip();t.places[0].photoTry=Date.now();__FA.pushes=0;TripApp.save({silent:true})})()")  # 跟查到照片時一樣的存法
+    ap.wait_for_timeout(1800)
+    check('帳號：沒改內容的存檔不推送（不會用舊時間蓋掉同行者的新版本）', ap.evaluate("__FA.pushes") == 0, str(ap.evaluate("__FA.pushes")))
+    # 分享視窗：成員名單、邀請（確認 email）
+    ap.click('#btnShare'); ap.wait_for_selector('#acctInv')
+    check('帳號：分享視窗列出擁有者', 'ken@gmail.com' in ap.locator('#modalBody .sync-list').inner_text() and '擁有者' in ap.locator('#modalBody .sync-list').inner_text())
+    check('帳號：上傳到帳號後，舊版「即時同步」按鈕不再出現', ap.locator('[data-mact=enableSync]').count() == 0)
+    ap.fill('#acctInv', 'not-an-email'); ap.click('[data-mact=acctInvite]'); ap.wait_for_timeout(200)
+    check('帳號：email 格式不對不送出', ap.locator('#acctInv').count() == 1 and ap.evaluate(f"__FA.st.docs['{tid}'].memberEmails.length") == 1)
+    ap.fill('#acctInv', '  Bob@Gmail.com '); ap.click('[data-mact=acctInvite]'); ap.wait_for_selector('.acct-email')
+    check('帳號：邀請前顯示要確認的 email（已轉小寫）', ap.locator('.acct-email').inner_text().strip() == 'bob@gmail.com')
+    ap.screenshot(path=f'{OUT}/52_acct_confirm.png')
+    ap.click('[data-mact=ok]'); ap.wait_for_selector('#invLink')
+    inv_link = ap.locator('#invLink').input_value()
+    check('帳號：邀請寫進雲端名單、給出邀請連結', ap.evaluate(f"__FA.st.docs['{tid}'].memberEmails").count('bob@gmail.com') == 1 and '?invite=1#fb=' in inv_link, inv_link[:60])
+    ap.click('[data-mact=back]'); ap.wait_for_selector('#acctInv'); ap.wait_for_timeout(300)
+    check('帳號：分享視窗顯示待加入的邀請，可取消', 'bob@gmail.com' in ap.locator('#modalBody').inner_text() and ap.locator('[data-mact=acctUninvite]').count() == 1)
+    ap.screenshot(path=f'{OUT}/53_acct_share.png')
+    ap.click('[data-mact=close]')
+    # 同行者在別台改了內容 → 這台更新、保留自己的主題
+    ap.evaluate("TripApp.trip().theme='washi'")
+    ap.evaluate(f"__FA.set(s=>{{const d=s.docs['{tid}'];const o=JSON.parse(d.data);o.name='Ana 改的名字';o.theme='neon';d.data=JSON.stringify(o);d.updatedAt=Date.now()+5000;d.by='uid_ana'}})")
+    ap.wait_for_timeout(400)
+    check('帳號：收到別人的修改，內容更新、主題保留', ap.evaluate("TripApp.trip().name") == 'Ana 改的名字' and ap.evaluate("TripApp.trip().theme") == 'washi', ap.evaluate("TripApp.trip().name"))
+    # 別人邀請我 → 右上提示 → 加入 → 下載
+    XSS = '<img src=x onerror="window.__xss=1">'
+    ap.evaluate(f"""__FA.set(s=>{{s.docs['evetrip0001']={{owner:'uid_eve',ownerEmail:'eve@gmail.com',members:{{uid_eve:'eve@gmail.com'}},memberUids:['uid_eve'],memberEmails:['eve@gmail.com','ken@gmail.com'],
+      data:JSON.stringify({{name:{json.dumps(XSS)},days:2,places:[{{id:'p1',name:'測試點',lat:35.0,lng:135.7,day:1}}]}}),updatedAt:Date.now(),by:'uid_eve',savedAt:1}}}})""")
+    ap.wait_for_timeout(400)
+    check('帳號：收到邀請時右上顯示「邀請 1」', '邀請 1' in ap.locator('#syncBadge').inner_text(), ap.locator('#syncBadge').inner_text())
+    ap.click('#syncBadge'); ap.wait_for_selector('#acctBox [data-mact=accept]')
+    check('帳號：邀請只顯示邀請人與旅程名稱，名稱裡的 HTML 不會執行', 'eve@gmail.com' in ap.locator('#acctBox').inner_text() and not ap.evaluate("!!window.__xss") and 'onerror' in ap.locator('#acctBox').inner_text())
+    check('帳號：加入前不會下載行程內容', ap.evaluate("TripApp.S.data.trips.some(t=>t.id==='evetrip0001')") is False)
+    ap.screenshot(path=f'{OUT}/54_acct_invite.png')
+    ap.click('#acctBox [data-mact=accept]'); ap.wait_for_timeout(600)
+    check('帳號：加入後下載到這台', ap.evaluate("(()=>{const t=TripApp.S.data.trips.find(t=>t.id==='evetrip0001');return !!t&&t.acct&&t.places.length===1})()") and ap.evaluate("__FA.st.docs.evetrip0001.memberUids").count('uid_ken') == 1)
+    ap.click('[data-mact=close]')
+    ap.select_option('#tripSelect', 'evetrip0001'); ap.wait_for_timeout(300)
+    ap.click('#btnShare'); ap.wait_for_selector('[data-mact=acctLeave]')
+    check('帳號：非擁有者看不到邀請和移除按鈕、可以退出', ap.locator('#acctInv').count() == 0 and ap.locator('[data-mact=acctKick]').count() == 0 and 'eve@gmail.com 分享' in ap.locator('#modalBody').inner_text())
+    ap.click('[data-mact=close]')
+    # 擁有者把我移除 → 副本留在這台、不再同步、不會被自動備份成自己的
+    ap.evaluate("__FA.set(s=>{const d=s.docs.evetrip0001;delete d.members.uid_ken;d.memberUids=['uid_eve'];d.memberEmails=['eve@gmail.com']})")
+    ap.wait_for_timeout(3800)
+    st = ap.evaluate("(()=>{const t=TripApp.S.data.trips.find(t=>t.id==='evetrip0001');return t&&[t.acct,!!t.localOnly]})()")
+    check('帳號：被移除後副本留在這台、停止同步', st == [False, True], str(st))
+    check('帳號：被移除的旅程不會被自動備份到自己的帳號', ap.evaluate("Object.keys(__FA.st.docs).length") == 2 and ap.evaluate("Object.values(__FA.st.docs).filter(d=>d.owner==='uid_ken').length") == 1)
+    # 重新整理：保持登入、旅程不重複
+    ap.select_option('#tripSelect', tid); ap.wait_for_timeout(300)
+    n_before = ap.evaluate("TripApp.S.data.trips.length")
+    ap.reload(); ap.wait_for_selector('#tabBody'); ap.wait_for_timeout(1200)
+    check('帳號：重新開啟後保持登入、旅程不重複', ap.evaluate("!!(TripApp.A.user&&TripApp.A.user.email==='ken@gmail.com')") and ap.evaluate("TripApp.S.data.trips.length") == n_before and ap.evaluate("TripApp.trip().acct") is True, str(ap.evaluate("TripApp.S.data.trips.length")))
+    # 只刪這台 → 雲端保留、設定裡可以再下載
+    ap.click('#btnSettings'); ap.click('[data-mact=delTrip]'); ap.wait_for_selector('[data-mact=cloud]')
+    check('帳號：刪除時可選「只刪這台」或「連雲端一起刪除」', ap.locator('[data-mact=ok]').inner_text() == '只刪這台')
+    ap.click('[data-mact=ok]'); ap.wait_for_timeout(600)
+    check('帳號：只刪這台 → 雲端還在、不會自己跑回來', ap.evaluate(f"!!__FA.st.docs['{tid}']") and not ap.evaluate(f"TripApp.S.data.trips.some(t=>t.id==='{tid}')"))
+    ap.click('#btnSettings'); ap.wait_for_selector('#acctBox [data-mact=fetch]')
+    ap.screenshot(path=f'{OUT}/55_acct_settings.png')
+    ap.click('#acctBox [data-mact=fetch]'); ap.wait_for_timeout(600)
+    check('帳號：「只在雲端」的旅程可以下載回這台', ap.evaluate(f"TripApp.S.data.trips.some(t=>t.id==='{tid}'&&t.acct)"))
+    ap.click('[data-mact=close]')
+    # 登出：雲端保留，這台的帳號旅程留著但不再推送
+    ap.select_option('#tripSelect', tid); ap.wait_for_timeout(200)
+    ap.click('#btnSettings'); ap.click('#acctBox [data-mact=logout]'); ap.wait_for_selector('[data-mact=wipe]'); ap.click('[data-mact=ok]'); ap.wait_for_timeout(400)
+    check('帳號：登出後顯示未登入、旅程留在這台', ap.evaluate("TripApp.A.user") is None and '未登入' in ap.locator('#syncBadge').inner_text() and ap.evaluate(f"TripApp.S.data.trips.some(t=>t.id==='{tid}')"))
+    check('帳號：沒有 JavaScript 錯誤', not [e for e in aerr if 'favicon' not in e], '; '.join(aerr[:3]))
+    actx.close()
+    # 朋友打開邀請連結（這台沒有任何設定）
+    fctx = br.new_context(viewport={'width': 393, 'height': 852}, locale='zh-TW'); fctx.route('**/*', handle); fctx.add_init_script(FAKE_AUTH)
+    fp = fctx.new_page(); fp.goto(inv_link); fp.wait_for_selector('#modal:not([hidden]) [data-mact=login]')
+    check('邀請連結：沒有設定的新手機也能登入（設定從連結帶來）', fp.evaluate("!!(TripApp.S.data.settings.acct&&TripApp.S.data.settings.acct.cfg&&TripApp.S.data.settings.acct.cfg.projectId==='fake-proj')") and '?' not in fp.url)
+    fp.screenshot(path=f'{OUT}/56_acct_invite_link.png')
+    fctx.close()
 
     # 14) 桌機版面
     dctx = br.new_context(viewport={'width': 1366, 'height': 800}, locale='zh-TW')
