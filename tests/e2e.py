@@ -67,6 +67,10 @@ def handle(route):
             import zlib; h = zlib.crc32(q.encode()) % 1000  # 固定值：Python 的 hash() 每次執行都不同，會讓測試時好時壞
             res.append({'name': q[:-3], 'display_name': q[:-3] + ', 東京, 日本', 'lat': str(35.62 + (h % 100) / 1000), 'lon': str(139.68 + (h // 10) / 1000)})
         return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(res))
+    if 'firebaseapp.com/__/auth/' in url:  # 帳號版的登入服務在背景先載入（內建 Firebase 設定）；測試不連真的 Firebase
+        return route.fulfill(status=200, content_type='text/html', body='<!doctype html><title>auth</title>')
+    if 'apis.google.com/js/api.js' in url:  # 登入服務要用的 Google 腳本（同上，測試給空的）
+        return route.fulfill(status=200, content_type='application/javascript', body='')
     if 'routes.googleapis.com' in url:
         calls['google'] += 1
         body = {'routes': [{'distanceMeters': 5200, 'duration': '1320s', 'travelAdvisory': {'transitFare': {'currencyCode': 'JPY', 'units': '210'}}, 'polyline': {'encodedPolyline': ''}, 'legs': [{'steps': [
@@ -403,7 +407,7 @@ with sync_playwright() as p:
     page2.evaluate(FAKE_SY)
     page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.trip().theme='neon';TripApp.renderAll()})()")
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
-    check('Firebase 專案不在帳號版允許名單時，不顯示 Google 登入（防假邀請連結把旅程導到別人的專案）', page2.locator('#acctBox [data-mact=login]').count() == 0 and page2.evaluate("TripAuth.allowed({apiKey:'x',projectId:'trip-map-sync'}) && !TripAuth.allowed({apiKey:'x',projectId:'fake-proj'})"))
+    check('內建 Firebase 設定：設定裡有 Google 登入；不在允許名單的專案不接受（防假邀請連結把旅程導到別人的專案）', page2.locator('#acctBox [data-mact=login]').count() == 1 and page2.evaluate("TripAuth.allowed({apiKey:'x',projectId:'trip-map-sync'}) && !TripAuth.allowed({apiKey:'x',projectId:'fake-proj'})"))
     check('設定裡有「掃描配對 QR code」和「配對其他裝置」', page2.locator('[data-act=scanPair]').count() == 1 and page2.locator('[data-act=pairOpen]').count() == 1)
     page2.click('[data-act=pairOpen]'); page2.wait_for_timeout(400)
     page2.click('[data-mact=all]'); page2.wait_for_timeout(1500)

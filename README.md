@@ -118,7 +118,7 @@ iPhone 用 Safari 打開 → 分享 → **加入主畫面**，之後就像 App �
 2. Authentication → 登入方式 → 啟用「**Google**」（匿名保留給舊版同步）。
 3. Authentication → 設定 → 授權網域：確認有 `kensu-1219.github.io`。
 4. Google Cloud 主控台 → API 和服務 → 憑證 → Firebase 自動建的瀏覽器金鑰：應用程式限制選「網站」只填 `https://kensu-1219.github.io/*`。
-5. 想讓新手機不用貼設定就能登入：把 Firebase 設定寫進 `js/auth.js` 的 `BUILTIN`（網頁用設定本來就公開，安全靠規則與金鑰限制）。沒寫的話，用設定裡貼的 Firebase 設定或邀請連結帶來的設定。
+5. `js/auth.js` 的 `BUILTIN` 已寫入 trip-map-sync 的網頁設定（本來就公開，安全靠規則與金鑰限制），新手機不用貼設定就能登入。
 
 ---
 

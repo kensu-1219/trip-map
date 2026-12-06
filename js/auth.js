@@ -95,7 +95,10 @@
   /* ---------- Firebase ---------- */
   // 內建的 Firebase 設定（網頁用設定本來就是公開的；安全靠 firestore.rules 和金鑰的網域限制）。
   // 填好後，新手機、朋友不用貼設定就能登入；沒填時用這台設定裡的 Firebase 或邀請連結帶來的設定。
-  const BUILTIN = null;
+  const BUILTIN = {
+    apiKey: 'AIzaSyCOZCcUjnjlNSidmu_C8kMEIN8o2Yevujs', // 瀏覽器金鑰：Google Cloud 已限制只能從 kensu-1219.github.io 與 trip-map-sync.firebaseapp.com 使用
+    authDomain: 'trip-map-sync.firebaseapp.com', projectId: 'trip-map-sync', appId: '1:327573375521:web:df64b8e6b19bcec7c2f160',
+  };
   // 只接受這些 Firebase 專案：避免有人傳一個指向自己專案的假邀請連結，騙你登入後把旅程備份到他那裡
   const PROJECTS = ['trip-map-sync'];
   const allowed = (cfg) => !!(cfg && cfg.projectId && (PROJECTS.includes(cfg.projectId) || (BUILTIN && cfg.projectId === BUILTIN.projectId)));
