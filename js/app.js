@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.30.0';
+  const VERSION = '1.30.1';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -41,7 +41,7 @@
     saveT = setTimeout(() => {
       if (!LS.set(STORE_KEY, S.data)) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000);
     }, 200);
-    if (t.synced && (!opts || !opts.fromRemote)) schedulePush(t);
+    if (t.synced && (!opts || (!opts.fromRemote && !opts.localOnly))) schedulePush(t);
   }
   const trip = () => S.data.trips.find((t) => t.id === S.data.current);
   const settings = () => S.data.settings;
@@ -1662,6 +1662,8 @@
       try { r = C.parseImport(f.name, text); } catch (e) { modalMsg('無法匯入「' + esc(f.name) + '」', esc(e.message)); continue; }
       if (r.kind === 'trip') {
         const exists = S.data.trips.find((t) => t.id === r.trip.id);
+        // 這台原本就有這趟（自己的備份）才沿用主題；別人傳來的用預設配色
+        r.trip.theme = exists ? exists.theme || 'auto' : 'auto';
         if (exists) r.trip.id = C.uid();
         S.data.trips.push(r.trip); S.data.current = r.trip.id;
         save(); renderAll(true); toast('已匯入旅程「' + r.trip.name + '」');
@@ -2050,7 +2052,7 @@
       },
       import: () => { closeModal(); $('#fileInput').click(); },
       enableSync: async () => {
-        try { await SY.init(fb); t.synced = true; await SY.push(t); watchTrip(t); save({ silent: true }); updateBadge(); shareModal(); toast('已開啟同步'); }
+        try { await SY.init(fb); t.synced = true; await SY.push(cloudCopy(t)); watchTrip(t); save({ silent: true }); updateBadge(); shareModal(); toast('已開啟同步'); }
         catch (e) { modalMsg('同步失敗', esc(e.message) + '<br>請檢查 Firebase 設定與 README 的安全規則步驟。'); }
       },
       disableSync: () => { t.synced = false; SY.stop(t.id); save({ silent: true }); updateBadge(); shareModal(); },
@@ -2091,11 +2093,13 @@
   }
 
   /* ---------- 同步 ---------- */
+  // 主題配色是各台自己的設定：推上雲端的版本一律用預設主題
+  const cloudCopy = (t) => Object.assign({}, t, { theme: 'auto' });
   const pushT = {};
   function schedulePush(t) {
     clearTimeout(pushT[t.id]);
     pushT[t.id] = setTimeout(async () => {
-      try { await SY.init(settings().fbConfig); await SY.push(t); setBadge('已同步', 'ok'); }
+      try { await SY.init(settings().fbConfig); await SY.push(cloudCopy(t)); setBadge('已同步', 'ok'); }
       catch (e) { setBadge('未同步', 'warn'); }
     }, 1200);
   }
@@ -2104,6 +2108,7 @@
       const local = S.data.trips.find((x) => x.id === t.id);
       if (!local || (updatedAt || 0) <= (local.updatedAt || 0)) return;
       const s = C.sanitizeTrip(remote); s.synced = true; s.id = t.id;
+      s.theme = local.theme || 'auto'; // 主題配色各台各自設定，不跟著同步
       Object.assign(local, s);
       save({ silent: true, fromRemote: true });
       if (local.id === S.data.current) { renderAll(); toast('同行者更新了行程'); }
@@ -2278,9 +2283,10 @@
         // 這台的版本比較新（例如離線時改過）：保留這台的，再推上去
         if (exist >= 0 && (S.data.trips[exist].updatedAt || 0) > (remote.updatedAt || 0)) {
           const mineT = S.data.trips[exist]; mineT.synced = true;
-          try { await SY.push(mineT); } catch (e) { /* 下次存檔再推 */ }
+          try { await SY.push(cloudCopy(mineT)); } catch (e) { /* 下次存檔再推 */ }
           watchTrip(mineT); got.push(mineT); continue;
         }
+        remote.theme = exist >= 0 ? (S.data.trips[exist].theme || 'auto') : 'auto'; // 不沿用對方的主題配色
         if (exist >= 0) S.data.trips[exist] = remote; else S.data.trips.push(remote);
         watchTrip(remote); got.push(remote);
       } catch (e) { bad.push(id); }
@@ -2318,7 +2324,7 @@
       all: async () => {
         try {
           await SY.init(fb);
-          for (const x of off) { await SY.push(x); x.synced = true; watchTrip(x); }
+          for (const x of off) { await SY.push(cloudCopy(x)); x.synced = true; watchTrip(x); }
           save({ silent: true }); updateBadge(); toast('已開啟 ' + off.length + ' 趟旅程的同步'); pairModal();
         } catch (e) { modalMsg('同步失敗', esc(e.message)); }
       },
@@ -2371,7 +2377,7 @@
     toast('已停止「' + x.name + '」的同步', 6000, { label: '復原', fn: async () => {
       if (!S.data.trips.includes(x)) { toast('這趟旅程已刪除，無法恢復同步'); return; }
       if (!settings().fbConfig) { toast('還沒設定 Firebase，無法恢復同步'); return; }
-      try { await SY.init(settings().fbConfig); x.synced = true; await SY.push(x); watchTrip(x); save({ silent: true }); updateBadge(); renderTripSelect(); refreshSyncList(); toast('已恢復同步'); }
+      try { await SY.init(settings().fbConfig); x.synced = true; await SY.push(cloudCopy(x)); watchTrip(x); save({ silent: true }); updateBadge(); renderTripSelect(); refreshSyncList(); toast('已恢復同步'); }
       catch (e) { x.synced = false; toast('恢復同步失敗：' + e.message); }
     } });
   }
@@ -2475,6 +2481,8 @@
         m.innerHTML = html;
       },
       ok: async () => {
+        const tripKey = () => JSON.stringify([t.name, t.currency || '']); // 設定視窗裡會改到行程本身的欄位（主題除外）
+        const before = tripKey();
         t.name = $('#sName').value.trim().slice(0, 100) || t.name;
         const thSel = $('#modalBody .themeopt.on'); if (thSel) t.theme = thSel.dataset.theme;
         t.currency = ($('#sCur').value || '').trim().slice(0, 5);
@@ -2489,7 +2497,8 @@
           s.fbConfig = cfg;
         } else s.fbConfig = null;
         if (s.tiles !== $('#sTiles').value) { s.tiles = $('#sTiles').value; setTiles(); }
-        closeModal(); save(); renderAll(); startSync();
+        // 只換主題：存在這台就好，不更新時間、不推給同行者
+        closeModal(); save(tripKey() === before ? { silent: true, localOnly: true } : undefined); renderAll(); startSync();
       },
       newTrip: () => { askText('新旅程', '旅程名稱', '', (name) => { const n = C.newTrip(name || '新旅程'); S.data.trips.push(n); S.data.current = n.id; save(); renderAll(true); }); },
       dupTrip: () => { const n = C.sanitizeTrip(JSON.parse(JSON.stringify(t))); n.id = C.uid(); n.name = t.name + '（副本）'; S.data.trips.push(n); S.data.current = n.id; closeModal(); save(); renderAll(); },

@@ -401,7 +401,7 @@ with sync_playwright() as p:
     FAKE_SY = """(()=>{const S=window.TripSync;window.__fb=window.__fb||{};S.init=async()=>{};S.push=async(t)=>{window.__fb[t.id]=JSON.parse(JSON.stringify(t))};
       S.fetchOnce=async(id)=>{if(!window.__fb[id])throw new Error('not found');return JSON.parse(JSON.stringify(window.__fb[id]))};S.watch=()=>{};S.stop=()=>{};})()"""
     page2.evaluate(FAKE_SY)
-    page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.renderAll()})()")
+    page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.trip().theme='neon';TripApp.renderAll()})()")
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
     check('設定裡有「測試 Google 登入（試驗）」', page2.locator('[data-mact=loginTest]').count() == 1)
     check('設定裡有「掃描配對 QR code」和「配對其他裝置」', page2.locator('[data-act=scanPair]').count() == 1 and page2.locator('[data-act=pairOpen]').count() == 1)
@@ -419,15 +419,35 @@ with sync_playwright() as p:
     ids = page2.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
     check('QR code 讀得出來、帶了所有同步中的旅程', '?pair=' in qr_text and all(i in qr_text for i in ids) and '#fb=' in qr_text, qr_text[:80])
     fbdata = page2.evaluate("JSON.stringify(window.__fb)")
+    check('推上雲端的旅程不帶主題配色', page2.evaluate("Object.values(window.__fb).every(x=>x.theme==='auto')") and page2.evaluate("TripApp.S.data.trips.some(x=>x.synced&&x.theme&&x.theme!=='auto')"), page2.evaluate("TripApp.S.data.trips.map(x=>x.theme)"))
     page2.click('[data-mact=close]')
+    # 只換主題：不推給同行者、不更新時間
+    page2.evaluate("window.__photos=TripApp.S.data.settings.photos;TripApp.S.data.settings.photos=false")  # 關掉照片查詢（它查到照片會自己存檔推送）
+    page2.wait_for_timeout(4000)  # 先讓前面排隊中的照片查詢與推送送完
+    page2.evaluate("(()=>{const s=TripApp.trip();s.synced=true;window.__pushes=0;const p=TripSync.push;TripSync.push=async(t)=>{window.__pushes++;return p(t)};window.__ua=s.updatedAt})()")  # 關掉照片查詢，避免它自己存檔推送干擾
+    page2.click('#btnSettings'); page2.wait_for_timeout(200); page2.click('.themeopt[data-theme=washi]'); page2.click('[data-mact=ok]'); page2.wait_for_timeout(1800)
+    check('只換主題：存在本機、不推送、不更新時間', page2.evaluate("TripApp.trip().theme")=='washi' and page2.evaluate("window.__pushes")==0 and page2.evaluate("TripApp.trip().updatedAt===window.__ua"), str(page2.evaluate("[window.__pushes,TripApp.trip().theme]")))
+    page2.evaluate("TripApp.S.data.settings.photos=window.__photos")
     # 另一台裝置：在 App 裡貼上配對連結（相機掃到的內容一樣走這條）
     dev = br.new_context(viewport={'width': 393, 'height': 852}); dev.route('**/*', handle); pd = dev.new_page()
     pd.goto(BASE); pd.wait_for_timeout(1500)
     pd.evaluate(FAKE_SY); pd.evaluate(f"window.__fb={fbdata}")
+    pd.evaluate("TripSync.watch=(id,cb)=>{window.__w=window.__w||{};window.__w[id]=cb}")
     pd.click('#btnSettings'); pd.click('[data-act=scanPair]'); pd.wait_for_selector('#pairTxt')
     pd.fill('#pairTxt', qr_text); pd.click('[data-mact=paste]'); pd.wait_for_timeout(1500)
     got = pd.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
     check('另一台裝置配對後拿到全部同步旅程', sorted(got) == sorted(ids), str(got))
+    check('配對來的旅程用預設主題（不沿用另一台的配色）', pd.evaluate("TripApp.S.data.trips.filter(x=>x.synced).every(x=>x.theme==='auto')"))
+    # 同行者改了行程（雲端帶著別的主題）：內容更新、這台主題不變
+    pd.evaluate(f"(()=>{{const t=TripApp.S.data.trips.find(x=>x.id==='{ids[0]}');t.theme='tide';const r=JSON.parse(JSON.stringify(t));r.theme='neon';r.name='同行者改名';window.__w['{ids[0]}'](r,Date.now()+1e6)}})()")
+    pd.wait_for_timeout(300)
+    check('收到同行者更新：內容更新、自己的主題保留', pd.evaluate(f"(()=>{{const t=TripApp.S.data.trips.find(x=>x.id==='{ids[0]}');return t.name==='同行者改名'&&t.theme==='tide'}})()"))
+    # 別人傳來的 .json 備份：用預設主題
+    import json as _json, tempfile as _tf, os as _os
+    _other = pd.evaluate("(()=>{const t=JSON.parse(JSON.stringify(TripApp.S.data.trips[0]));t.id='otherpersontrip01';t.theme='neon';t.name='朋友的旅程';return t})()")
+    _p = _os.path.join(_tf.mkdtemp(), '朋友的旅程.json'); open(_p, 'w', encoding='utf-8').write(_json.dumps({'app': 'trip-map', 'trip': _other}, ensure_ascii=False))
+    pd.set_input_files('#fileInput', _p); pd.wait_for_timeout(800)
+    check('匯入別人的 .json：用預設主題', pd.evaluate("(()=>{const t=TripApp.S.data.trips.find(x=>x.name==='朋友的旅程');return !!t&&t.theme==='auto'})()"), str(pd.evaluate("TripApp.S.data.trips.map(x=>[x.name,x.theme])")))
     dev.close()
     # 設定裡列出這台同步中的旅程，可個別停止同步（可復原）
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
