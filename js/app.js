@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.28.1';
+  const VERSION = '1.29.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2371,6 +2371,60 @@
       catch (e) { x.synced = false; toast('恢復同步失敗：' + e.message); }
     } });
   }
+  /* ---------- 試驗：Google 登入能不能在這台用（帳號版前的小樣；不讀寫任何行程） ---------- */
+  const LT_KEY = 'tm_logintest_redirect';
+  const isStandalone = () => !!(navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
+  async function loginTestApp() {
+    const cfg = settings().fbConfig; if (!cfg) throw new Error('還沒設定 Firebase');
+    await SY.init(cfg); // 只為了載入 Firebase 程式；登入測試用另一個獨立的 app，不動到原本的同步連線
+    const name = 'trip-logintest';
+    return firebase.apps.find((a) => a.name === name) || firebase.initializeApp(cfg, name);
+  }
+  function loginTestReport(mode, ok, detail) {
+    const ua = navigator.userAgent;
+    const env = (isStandalone() ? '主畫面 App' : '瀏覽器') + ' · ' + (/iPhone|iPad/.test(ua) ? 'iOS' : /Android/.test(ua) ? 'Android' : '電腦');
+    const txt = 'Google 登入測試 v' + VERSION + '\n方式：' + mode + '\n環境：' + env + '\n結果：' + (ok ? '成功' : '失敗') + '\n' + detail;
+    openModal('<h3>' + (ok ? '登入測試成功' : '登入測試失敗') + '</h3><textarea class="textout" readonly id="ltOut">' + esc(txt) + '</textarea>' +
+      '<p class="muted small">測試完已自動登出，不會改到任何行程。把這段複製貼給 Claude。</p>' +
+      '<div class="row gap end"><button class="btn" data-mact="close">關閉</button><button class="btn primary" data-mact="copy">複製結果</button></div>', { copy: () => copyText(txt) });
+  }
+  function loginTestErr(e) { return '錯誤：' + ((e && e.code) || '') + ' ' + ((e && e.message) || String(e)).slice(0, 200); }
+  const ltUser = (u) => '帳號：' + (u.email || '（沒有 email）') + (u.emailVerified ? '（已驗證）' : '（未驗證）');
+  async function loginTestRun(mode) {
+    let app;
+    try { app = await loginTestApp(); } catch (e) { loginTestReport(mode, false, loginTestErr(e)); return; }
+    const auth = app.auth(), prov = new firebase.auth.GoogleAuthProvider();
+    prov.setCustomParameters({ prompt: 'select_account' });
+    if (mode === '跳轉') {
+      try { localStorage.setItem(LT_KEY, String(Date.now())); await auth.signInWithRedirect(prov); }
+      catch (e) { localStorage.removeItem(LT_KEY); loginTestReport(mode, false, loginTestErr(e)); }
+      return;
+    }
+    try { const r = await auth.signInWithPopup(prov); loginTestReport(mode, true, ltUser(r.user)); }
+    catch (e) { loginTestReport(mode, false, loginTestErr(e)); }
+    try { await auth.signOut(); } catch (e) { /* 忽略 */ }
+  }
+  async function loginTestResume() {
+    const t0 = +localStorage.getItem(LT_KEY); if (!t0) return;
+    localStorage.removeItem(LT_KEY);
+    if (Date.now() - t0 > 10 * 60 * 1000) return;
+    let app; try { app = await loginTestApp(); } catch (e) { loginTestReport('跳轉', false, loginTestErr(e)); return; }
+    const auth = app.auth();
+    try {
+      const r = await auth.getRedirectResult();
+      if (r && r.user) loginTestReport('跳轉', true, ltUser(r.user));
+      else loginTestReport('跳轉', false, '回到 App 後沒有拿到登入結果（可能是瀏覽器擋第三方儲存空間，或跳到 Safari 登入後沒有回到這個 App）');
+    } catch (e) { loginTestReport('跳轉', false, loginTestErr(e)); }
+    try { await auth.signOut(); } catch (e) { /* 忽略 */ }
+  }
+  function loginTestModal() {
+    openModal('<h3>測試 Google 登入（試驗）</h3><p class="muted small">準備做「登入帳號、只看自己的旅程、分享給朋友」之前，先確認這台能不能用 Google 登入。兩種方式各按一次；測完自動登出，不會讀寫任何行程。</p>' +
+      '<button class="btn block" data-mact="popup">方式一：彈出視窗登入</button><button class="btn block" data-mact="redirect" style="margin-top:8px">方式二：跳轉登入</button>' +
+      '<div class="row end" style="margin-top:10px"><button class="btn" data-mact="close">關閉</button></div>', {
+      popup: () => { closeModal(); loginTestRun('彈出視窗'); },
+      redirect: () => { closeModal(); loginTestRun('跳轉'); },
+    });
+  }
   function settingsModal() {
     const s = settings(), t = trip();
     const nPl = t.places.length, nIn = t.places.filter((p) => p.day > 0).length;
@@ -2392,7 +2446,7 @@
       '<label class="lbl">' + I('nav') + ' 導航用哪個地圖 App</label><select id="sNav">' + [['ask', '每次詢問'], ['apple', 'Apple 地圖'], ['google', 'Google 地圖']].map(([v, l]) => '<option value="' + v + '"' + ((s.navApp || 'ask') === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
       '<label class="check"><input type="checkbox" id="sPhotos"' + (s.photos !== false ? ' checked' : '') + '> 顯示地點照片（維基百科；有 Google 金鑰時用 Google 補）</label>' +
       '<label class="lbl">地圖樣式</label><select id="sTiles">' + [['auto', '自動（跟隨深色模式）'], ['osm', 'OpenStreetMap 標準（當地文字）'], ['carto', 'CARTO 清爽版'], ['dark', 'CARTO 深色']].map(([v, l]) => '<option value="' + v + '"' + (s.tiles === v ? ' selected' : '') + '>' + l + '</option>').join('') + '</select>' +
-      '<div class="row gap wrap" style="margin-top:10px"><button class="btn sm" data-mact="help">' + I('text') + ' 使用說明</button><button class="btn sm" data-mact="clearCache">清除路線快取</button><button class="btn sm" data-mact="update">' + I('undo') + ' 檢查更新並重新整理</button><a class="btn sm" href="https://github.com/kensu-1219/trip-map/issues/new?template=claude-request.yml" target="_blank" rel="noopener">' + I('text') + ' 請 Claude 修改</a></div>' +
+      '<div class="row gap wrap" style="margin-top:10px"><button class="btn sm" data-mact="help">' + I('text') + ' 使用說明</button>' + (s.fbConfig ? '<button class="btn sm" data-mact="loginTest">' + I('cloud') + ' 測試 Google 登入（試驗）</button>' : '') + '<button class="btn sm" data-mact="clearCache">清除路線快取</button><button class="btn sm" data-mact="update">' + I('undo') + ' 檢查更新並重新整理</button><a class="btn sm" href="https://github.com/kensu-1219/trip-map/issues/new?template=claude-request.yml" target="_blank" rel="noopener">' + I('text') + ' 請 Claude 修改</a></div>' +
       '<div class="muted small">版本 ' + VERSION + ' · <a href="https://github.com/kensu-1219/trip-map/blob/main/CHANGELOG.md" target="_blank" rel="noopener">更新紀錄</a> · 資料存在這台裝置的瀏覽器' + (t.synced ? '＋Firebase' : '') + '</div>' +
       '<div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">儲存</button></div>', {
       update: () => checkUpdate(true),
@@ -2442,6 +2496,7 @@
         });
       },
       help: () => helpModal(),
+      loginTest: () => { closeModal(); loginTestModal(); },
       clearCache: () => { SV.clearRouteCache(); S.legs = {}; S.requested.clear(); toast('已清除'); renderAll(); },
     });
   }
@@ -2879,6 +2934,7 @@
     renderAll(true);
     handleIncoming();
     startSync();
+    loginTestResume();
     setTimeout(() => fixAirportSpots(trip()), 1500);
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {

@@ -403,6 +403,7 @@ with sync_playwright() as p:
     page2.evaluate(FAKE_SY)
     page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.renderAll()})()")
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
+    check('設定裡有「測試 Google 登入（試驗）」', page2.locator('[data-mact=loginTest]').count() == 1)
     check('設定裡有「掃描配對 QR code」和「配對其他裝置」', page2.locator('[data-act=scanPair]').count() == 1 and page2.locator('[data-act=pairOpen]').count() == 1)
     page2.click('[data-act=pairOpen]'); page2.wait_for_timeout(400)
     page2.click('[data-mact=all]'); page2.wait_for_timeout(1500)
