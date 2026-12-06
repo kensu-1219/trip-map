@@ -36,7 +36,7 @@
   let saveT = null, sweepT = null;
   function save(opts) {
     const t = trip();
-    if (!opts || !opts.silent) t.updatedAt = Date.now();
+    if (!opts || !opts.silent) t.updatedAt = Math.max(Date.now(), (t.updatedAt || 0) + 1); // 同行者時鐘比較快時，這台的修改仍算比較新
     clearTimeout(saveT);
     saveT = setTimeout(() => {
       if (!LS.set(STORE_KEY, S.data)) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000);
@@ -2135,7 +2135,7 @@
   const TA = () => window.TripAuth;
   const A = { user: null, docs: {}, invites: [], remoteAt: {}, pushT: {}, started: false, firstMine: true };
   const acctSettings = () => (settings().acct = settings().acct || {});
-  const acctCfg = () => TA().BUILTIN || settings().fbConfig || acctSettings().cfg || null;
+  const acctCfg = () => [TA().BUILTIN, settings().fbConfig, acctSettings().cfg].find((c) => TA().allowed(c)) || null;
   const acctHidden = () => (S.data.flags.acctHidden = S.data.flags.acctHidden || {});
   const isPerm = (e) => /permission|insufficient/i.test(((e && e.code) || '') + ' ' + ((e && e.message) || ''));
   function acctErrText(e) {
@@ -2160,9 +2160,10 @@
       closeModal(); acctBegin(u); toast('已登入 ' + u.email, 4000);
     } catch (e) { toast('登入失敗：' + acctErrText(e), 6000); }
   }
-  async function acctStart() {
+  function acctStart() { A.startP = acctStart0(); return A.startP; }
+  async function acctStart0() {
     const cfg = acctCfg();
-    TA().onUser((u) => { if (!u && A.user) acctEnd(); });
+    TA().onUser((u) => { if (A.user && (!u || u.uid !== A.user.uid)) { acctEnd(); if (u) acctBegin(u); } }); // 別的分頁登出或換帳號
     if (!acctSettings().on || !cfg) return;
     try {
       await TA().init(cfg);
@@ -2171,13 +2172,19 @@
     } catch (e) { /* 離線：下次開啟再試，本機照常用 */ }
   }
   function acctBegin(u) {
+    // 換了另一個帳號：前一個帳號的旅程留在這台當本機旅程，不會被當成「被移除」也不會備份到新帳號
+    if (acctSettings().uid && acctSettings().uid !== u.uid) {
+      S.data.trips.forEach((t) => { if (t.acct) { t.acct = false; t.localOnly = true; } });
+      S.data.flags.acctHidden = {}; acctSettings().asked = false;
+    }
+    acctSettings().uid = u.uid; acctSettings().on = true; save({ silent: true, localOnly: true });
     A.user = u; A.firstMine = true; A.started = true;
     TA().watchMine(onAcctMine, (e) => { setBadgeIfAcct('雲端中斷', 'warn'); console.warn('watchMine', e && e.code); });
     TA().watchInvites(onAcctInvites, () => {});
     updateBadge(); refreshAcctBox();
   }
   function acctEnd() {
-    A.user = null; A.docs = {}; A.invites = []; A.started = false;
+    A.user = null; A.docs = {}; A.invites = []; A.remoteAt = {}; A.started = false;
     Object.values(A.pushT).forEach(clearTimeout); A.pushT = {};
     updateBadge(); renderTripSelect(); refreshAcctBox();
   }
@@ -2201,6 +2208,7 @@
       }
       if (!local.acct) { // 同一趟原本用舊版同步，或退出後又加入：改由帳號同步
         if (local.synced) { local.synced = false; clearTimeout(pushT[local.id]); SY.stop(local.id); }
+        if (local.localOnly) local.updatedAt = 0; // 退出／被移除後又加入：以雲端為準，不拿這台的舊副本蓋掉大家的
         local.acct = true; delete local.localOnly;
       }
       if (pending) continue;
@@ -2215,7 +2223,7 @@
       } else if ((local.updatedAt || 0) > (doc.updatedAt || 0)) acctSchedulePush(local); // 這台離線時改過
     }
     // 伺服器確認過的清單裡沒有的：被移除、退出或刪除了。副本留在這台，不再同步
-    if (!fromCache) {
+    if (!fromCache && list.length < 100) {
       const gone = S.data.trips.filter((x) => x.acct && !seen.has(x.id));
       gone.forEach((x) => { x.acct = false; x.localOnly = true; delete A.docs[x.id]; }); // localOnly：不要再被自動備份成自己的
       if (gone.length) toast('「' + gone[0].name + '」' + (gone.length > 1 ? '等 ' + gone.length + ' 趟' : '') + '已不在你的帳號裡（被移除或已刪除），這台的副本保留著', 7000);
@@ -2225,6 +2233,7 @@
     save({ silent: true, fromRemote: true });
     if (changedCur) renderAll(); else { renderTripSelect(); updateBadge(); }
     refreshAcctBox();
+    if ($('#acctLoading')) shareModal();
     if (A.firstMine && !fromCache) { A.firstMine = false; acctOfferBackup(); acctSweep(); }
   }
   function onAcctInvites(list) {
@@ -2250,44 +2259,50 @@
   }
   async function acctUpload(t, quiet) {
     if (!A.user) { acctLogin(); return false; }
-    const wasSynced = t.synced;
+    const wasSynced = t.synced, oldId = t.id, wasCur = S.data.current === t.id;
+    const reId = () => { t.id = C.uid(); if (wasCur) S.data.current = t.id; };
+    if (A.docs[t.id]) { // 雲端已經有我的這一趟（例如本機旗標掉了）：直接接回去，不覆蓋雲端
+      t.acct = true; delete t.localOnly; delete acctHidden()[t.id]; save({ silent: true }); renderTripSelect(); updateBadge(); return true;
+    }
     if (wasSynced) { t.synced = false; clearTimeout(pushT[t.id]); SY.stop(t.id); }
-    t.acct = true; delete acctHidden()[t.id];
+    if (!TA().ops.validId(t.id)) reId(); // 舊資料可能有大寫代碼
+    t.acct = true; delete t.localOnly; delete acctHidden()[t.id];
     try {
       try { await TA().create(cloudCopy(t)); }
       catch (e) {
         if (!isPerm(e)) throw e;
-        // 這個代碼在雲端已被別人用掉（例如舊版共用過的同一趟）：換一個新代碼再上傳
-        const old = t.id; t.id = C.uid(); if (S.data.current === old) S.data.current = t.id;
-        await TA().create(cloudCopy(t));
+        // 這個代碼在雲端已被別人用掉（例如舊版共用過的同一趟）：換一個新代碼再試一次
+        reId(); await TA().create(cloudCopy(t));
       }
       A.remoteAt[t.id] = t.updatedAt || 0;
       save({ silent: true }); renderTripSelect(); updateBadge();
       if (!quiet) toast('已上傳「' + t.name + '」到你的帳號');
       return true;
     } catch (e) {
-      t.acct = false; if (wasSynced) { t.synced = true; watchTrip(t); }
-      save({ silent: true }); if (!quiet) toast('上傳失敗：' + acctErrText(e), 6000);
+      t.acct = false; t.id = oldId; if (wasCur) S.data.current = oldId;
+      if (wasSynced) { t.synced = true; watchTrip(t); }
+      save({ silent: true }); renderTripSelect(); updateBadge();
+      if (!quiet) toast('上傳失敗：' + acctErrText(e), 6000);
       return false;
     }
   }
   /** 自動備份：有內容、沒用舊版同步、沒被設成「只放這台」的旅程 */
   let sweeping = false;
   async function acctSweep() {
-    if (!A.user || !acctSettings().auto || sweeping) return;
+    if (!A.user || !acctSettings().auto || sweeping || A.firstMine) return; // 等雲端清單到了再備份，才知道哪些已經在雲端
     sweeping = true;
     try {
       for (const t of S.data.trips.slice()) {
         if (t.acct || t.synced || t.localOnly || !(t.places.length || t.flights || t.base)) continue;
-        await acctUpload(t, true);
+        if (!(await acctUpload(t, true))) break; // 失敗（離線等）就下次存檔再試
       }
     } finally { sweeping = false; refreshAcctBox(); }
   }
   function acctOfferBackup() {
     if (acctSettings().asked) return;
-    const off = S.data.trips.filter((t) => !t.acct && !t.synced && (t.places.length || t.flights || t.base));
+    const off = S.data.trips.filter((t) => !t.acct && !t.synced && !t.localOnly && (t.places.length || t.flights || t.base));
     acctSettings().asked = true; save({ silent: true, localOnly: true });
-    if (!off.length) { acctSettings().auto = true; return; }
+    if (!off.length) { acctSettings().auto = true; save({ silent: true, localOnly: true }); toast('之後新旅程會自動備份到帳號（設定裡可以關）', 5000); return; }
     openModal('<h3>備份到帳號？</h3><p>這台有 ' + off.length + ' 趟旅程還沒放進帳號：' + off.map((t) => '「' + esc(t.name) + '」').join('') + '。備份後換手機登入就能找回，也能分享給朋友。</p>' +
       '<p class="muted small">用舊版「共同編輯連結」同步中的旅程不會自動搬，要到「分享」裡個別上傳。</p>' +
       '<div class="row gap end"><button class="btn" data-mact="no">先不要</button><button class="btn primary" data-mact="yes">全部備份</button></div>', {
@@ -2308,7 +2323,7 @@
       h += '<label class="lbl">分享給你的旅程（' + A.invites.length + '）</label><div class="sync-list">' + A.invites.map((v) =>
         '<div class="sync-row"><span class="sync-t"><b>' + esc(v.name || '（沒有名稱）') + '</b><small>' + esc(v.ownerEmail) + ' 邀請你</small></span>' +
         '<button class="btn sm ghost" data-mact="decline" data-id="' + esc(v.id) + '">婉拒</button><button class="btn sm primary" data-mact="accept" data-id="' + esc(v.id) + '">加入</button></div>').join('') +
-        '</div><div class="muted small">不認識寄件人就按婉拒；加入後才會下載行程內容。</div>';
+        '</div><div class="muted small">不認識寄件人就按婉拒；按加入後行程才會存進這台。</div>';
     }
     const hidden = Object.values(A.docs).filter((d) => !S.data.trips.some((t) => t.id === d.id));
     if (hidden.length) {
@@ -2347,8 +2362,9 @@
   }
   function acctLogoutModal() {
     const mine = S.data.trips.filter((t) => t.acct);
-    openModal('<h3>登出 ' + esc(A.user.email) + '？</h3><p>雲端的旅程不會刪除，之後登入就會回來。' + (mine.length ? '這台上的 ' + mine.length + ' 趟帳號旅程要留著嗎？' : '') + '</p>' +
-      '<div class="row gap end wrap">' + (mine.length ? '<button class="btn danger" data-mact="wipe">登出並移除這台的帳號旅程</button>' : '') + '<button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">登出</button></div>', {
+    const unsent = mine.filter((t) => A.remoteAt[t.id] == null || (t.updatedAt || 0) > A.remoteAt[t.id]);
+    openModal('<h3>登出 ' + esc(A.user.email) + '？</h3><p>雲端的旅程不會刪除，之後登入就會回來。' + (mine.length ? (unsent.length ? '有 ' + unsent.length + ' 趟的修改還沒傳上雲端（可能是離線），這台的旅程會留著。' : '這台上的 ' + mine.length + ' 趟帳號旅程要留著嗎？') : '') + '</p>' +
+      '<div class="row gap end wrap">' + (mine.length && !unsent.length ? '<button class="btn danger" data-mact="wipe">登出並移除這台的帳號旅程</button>' : '') + '<button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">登出</button></div>', {
       ok: () => acctLogout(false), wipe: () => acctLogout(true),
     });
   }
@@ -2378,7 +2394,7 @@
     if (!A.user) return '<label class="lbl">' + I('cloud') + ' 分享給朋友</label><p class="muted small">登入 Google 帳號後，可以把這趟分享給朋友的 Gmail：對方登入後才看得到，你可以隨時移除。</p><button class="btn block" data-mact="acctLogin">用 Google 帳號登入</button><hr>';
     if (!t.acct) return '<label class="lbl">' + I('cloud') + ' 分享給朋友</label><p class="muted small">先把這趟放進你的帳號（' + esc(A.user.email) + '），才能邀請朋友。</p><button class="btn primary block" data-mact="acctUp">上傳到我的帳號</button>' + (t.synced ? '<div class="muted small">這趟目前用舊版共同編輯連結同步；上傳後改用帳號同步，舊連結的人要改用邀請。</div>' : '') + '<hr>';
     const d = A.docs[t.id];
-    if (!d) return '<label class="lbl">' + I('cloud') + ' 分享給朋友</label><p class="muted small">讀取成員名單中…</p><hr>';
+    if (!d) return '<label class="lbl">' + I('cloud') + ' 分享給朋友</label><p class="muted small" id="acctLoading">讀取成員名單中…</p><hr>';
     let h = '<label class="lbl">' + I('cloud') + ' 一起編輯的人（' + d.members.length + '）</label><div class="sync-list">' +
       d.members.map((m) => '<div class="sync-row"><span class="sync-t"><b>' + esc(m.email || '（未知）') + '</b><small>' + (m.owner ? '擁有者' : '成員') + (m.uid === A.user.uid ? ' · 我' : '') + '</small></span>' +
         (d.isOwner && !m.owner ? '<button class="btn sm ghost" data-mact="acctKick" data-uid="' + esc(m.uid) + '">移除</button>' : '') + '</div>').join('') +
@@ -2404,7 +2420,7 @@
         const d = A.docs[t.id];
         if (d && d.members.some((m) => m.email === e)) { toast('對方已經是成員'); return; }
         // 打錯 email 的話，擁有那個 email 的人會看到這趟：一定要確認
-        openModal('<h3>確認邀請</h3><p>要把「' + esc(t.name) + '」分享給</p><p class="acct-email">' + esc(e) + '</p><p class="muted small">請確認 email 沒打錯：擁有這個 email 的人登入後就能看到並編輯這趟行程（地點、住宿、航班、備註）。之後可以隨時移除。</p>' +
+        openModal('<h3>確認邀請</h3><p>要把「' + esc(t.name) + '」分享給</p><p class="acct-email">' + esc(e) + '</p><p class="muted small">請確認 email 沒打錯（要跟對方登入 Google 的 email 一模一樣，Gmail 的「.」也要一樣）：擁有這個 email 的人登入後就能看到並編輯這趟行程（地點、住宿、航班、備註）。之後可以隨時移除。</p>' +
           '<div class="row gap end"><button class="btn" data-mact="back">返回修改</button><button class="btn primary" data-mact="ok">邀請</button></div>', {
           back: () => shareModal(),
           ok: async () => {
@@ -2447,12 +2463,13 @@
     });
   }
   /** 打開邀請連結：記下 Firebase 設定，請對方登入 */
-  function acctFromInviteLink(hash) {
+  async function acctFromInviteLink(hash) {
     const hm = (hash || '').match(/^#fb=([A-Za-z0-9_-]+)/);
     if (hm && !acctCfg()) {
-      try { const cfg = SY.parseConfig(JSON.parse(new TextDecoder().decode(C.b64urlDecode(hm[1])))); if (cfg) { acctSettings().cfg = cfg; save({ silent: true, localOnly: true }); } } catch (e) { /* 壞掉就照常 */ }
+      try { const cfg = SY.parseConfig(JSON.parse(new TextDecoder().decode(C.b64urlDecode(hm[1])))); if (cfg && TA().allowed(cfg)) { acctSettings().cfg = cfg; save({ silent: true, localOnly: true }); } } catch (e) { /* 壞掉就照常 */ }
     }
     acctPreload();
+    if (A.startP) await A.startP.catch(() => {});
     if (A.user) { acctModal(); return; }
     if (!acctCfg()) { modalMsg('邀請連結不完整', '連結缺少登入設定，請對方重新複製邀請連結。'); return; }
     openModal('<h3>有人分享旅程給你</h3><p>用被邀請的那個 Google 帳號登入，就會看到邀請，按「加入」後下載行程。</p><p class="muted small">不登入也能照常使用這個 App；行程存在這台。</p>' +
@@ -2788,7 +2805,7 @@
           SY.stop(t.id); clearTimeout(A.pushT[t.id]); delete A.pushT[t.id];
           S.data.trips = S.data.trips.filter((x) => x !== t);
           if (!S.data.trips.length) S.data.trips.push(C.newTrip('我的旅程'));
-          S.data.current = S.data.trips[0].id; closeModal(); save(); renderAll(true);
+          S.data.current = S.data.trips[0].id; closeModal(); save({ silent: true }); renderAll(true); // silent：不要把切過去的那趟當成有修改推上去
         };
         const others = d ? d.members.length - 1 + d.pending.length : 0;
         openModal('<h3>刪除「' + esc(t.name) + '」？</h3><p>這趟旅程的 ' + t.places.length + ' 個地點會從這台裝置刪除。建議先到「分享」下載備份。</p>' +
@@ -2796,7 +2813,7 @@
           '<div class="row gap end wrap"><button class="btn" data-mact="close">取消</button>' +
           (d && d.isOwner ? '<button class="btn danger" data-mact="cloud">連雲端一起刪除</button>' : '') +
           '<button class="btn danger" data-mact="ok">' + (d ? '只刪這台' : '刪除') + '</button></div>', {
-          ok: () => { if (d) acctHidden()[t.id] = Date.now(); gone(); },
+          ok: () => { if (t.acct) acctHidden()[t.id] = Date.now(); gone(); },
           cloud: () => {
             confirmModal('從帳號永久刪除？', '「' + esc(t.name) + '」會從雲端刪除' + (others ? '，共用的 ' + others + ' 人之後收不到更新（他們手機上已下載的副本會留著）' : '') + '。無法復原。', '永久刪除', async () => {
               try { await TA().remove(t.id); t.acct = false; gone(); toast('已刪除'); } catch (e) { toast('刪除失敗：' + acctErrText(e), 6000); }
@@ -3247,9 +3264,9 @@
     bind();
     if (isMobile()) setSheet(S.data.flags.sheet || 'half');
     renderAll(true);
+    acctStart();
     handleIncoming();
     startSync();
-    acctStart();
     setTimeout(() => fixAirportSpots(trip()), 1500);
     if ('serviceWorker' in navigator && location.protocol === 'https:') {
       navigator.serviceWorker.register('sw.js', { updateViaCache: 'none' }).then((reg) => {

@@ -96,7 +96,10 @@
   // 內建的 Firebase 設定（網頁用設定本來就是公開的；安全靠 firestore.rules 和金鑰的網域限制）。
   // 填好後，新手機、朋友不用貼設定就能登入；沒填時用這台設定裡的 Firebase 或邀請連結帶來的設定。
   const BUILTIN = null;
-  let app = null, auth = null, db = null, ready = null, cfgKey = '';
+  // 只接受這些 Firebase 專案：避免有人傳一個指向自己專案的假邀請連結，騙你登入後把旅程備份到他那裡
+  const PROJECTS = ['trip-map-sync'];
+  const allowed = (cfg) => !!(cfg && cfg.projectId && (PROJECTS.includes(cfg.projectId) || (BUILTIN && cfg.projectId === BUILTIN.projectId)));
+  let app = null, auth = null, db = null, ready = null, cfgKey = '', isReady = false;
   const userCbs = new Set();
 
   function loadScript(src) {
@@ -109,8 +112,10 @@
 
   function init(cfg) {
     if (!cfg || !cfg.apiKey || !cfg.projectId) return Promise.reject(new Error('還沒有 Firebase 設定'));
-    const c = Object.assign({}, cfg);
-    if (!c.authDomain) c.authDomain = c.projectId + '.firebaseapp.com';
+    if (!allowed(cfg)) return Promise.reject(new Error('帳號版不支援這個 Firebase 專案（' + cfg.projectId + '）'));
+    // 登入視窗一律開在這個專案自己的網域：連結帶來的設定不能把登入導到別的網站
+    const c = { apiKey: String(cfg.apiKey), projectId: cfg.projectId, authDomain: cfg.projectId + '.firebaseapp.com' };
+    if (cfg.appId) c.appId = String(cfg.appId);
     const k = JSON.stringify(c);
     if (ready && k === cfgKey) return ready;
     cfgKey = k;
@@ -129,9 +134,10 @@
       try { await db.enablePersistence({ synchronizeTabs: true }); } catch (e) { /* 已啟用或不支援 */ }
       await new Promise((res) => { const off = auth.onAuthStateChanged(() => { off(); res(); }); });
       auth.onAuthStateChanged(() => { const u = user(); userCbs.forEach((cb) => { try { cb(u); } catch (e) { /* 忽略 */ } }); });
+      isReady = true;
       return true;
     })();
-    ready.catch(() => { ready = null; cfgKey = ''; });
+    ready.catch(() => { ready = null; cfgKey = ''; isReady = false; });
     return ready;
   }
 
@@ -167,16 +173,17 @@
   };
   const now = () => Date.now();
 
-  /** 上傳一趟新的到帳號 */
+  /** 上傳一趟新的到帳號。代碼已被別人用掉時規則會拒絕（permission-denied）。
+   *  呼叫前要先確定雲端沒有我自己的同一趟（App 用 watchMine 的清單判斷），否則 set 會蓋掉雲端版本。 */
   async function create(trip) {
     const u = need();
     if (!ops.validId(trip.id)) throw new Error('旅程代碼格式不對');
-    await col().doc(trip.id).set(ops.create(dataStr(trip), Math.min(trip.updatedAt || now(), now()), u.uid, u.email, ts()));
+    await col().doc(trip.id).set(ops.create(dataStr(trip), trip.updatedAt || now(), u.uid, u.email, ts()));
   }
-  /** 推送內容（成員都可以）；updatedAt 不寫未來時間（規則容許 10 分鐘誤差） */
+  /** 推送內容（成員都可以）。updatedAt 照本機的寫（跟 App 記的一致；規則容許比伺服器快 10 分鐘） */
   async function push(trip) {
     const u = need();
-    await col().doc(trip.id).update(ops.content(dataStr(trip), Math.min(trip.updatedAt || now(), now() + 60000), u.uid, ts()));
+    await col().doc(trip.id).update(ops.content(dataStr(trip), trip.updatedAt || now(), u.uid, ts()));
   }
   /** 成員名單的修改用交易：以伺服器上最新的名單為準 */
   async function txMembers(id, build) {
@@ -224,9 +231,9 @@
   }
 
   root.TripAuth = {
-    ops, BUILTIN, init, user, signIn, signOut, onUser,
+    ops, BUILTIN, allowed, init, user, signIn, signOut, onUser,
     create, push, invite, cancelInvite, removeMember, join, leave, remove, fetchOne,
     watchMine, watchInvites, stopAll,
-    get loaded() { return !!auth; },
+    get loaded() { return isReady; },
   };
 })(typeof window !== 'undefined' ? window : globalThis);

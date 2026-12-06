@@ -403,7 +403,7 @@ with sync_playwright() as p:
     page2.evaluate(FAKE_SY)
     page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.trip().theme='neon';TripApp.renderAll()})()")
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
-    check('設定裡有「用 Google 帳號登入」', page2.locator('#acctBox [data-mact=login]').count() == 1)
+    check('Firebase 專案不在帳號版允許名單時，不顯示 Google 登入（防假邀請連結把旅程導到別人的專案）', page2.locator('#acctBox [data-mact=login]').count() == 0 and page2.evaluate("TripAuth.allowed({apiKey:'x',projectId:'trip-map-sync'}) && !TripAuth.allowed({apiKey:'x',projectId:'fake-proj'})"))
     check('設定裡有「掃描配對 QR code」和「配對其他裝置」', page2.locator('[data-act=scanPair]').count() == 1 and page2.locator('[data-act=pairOpen]').count() == 1)
     page2.click('[data-act=pairOpen]'); page2.wait_for_timeout(400)
     page2.click('[data-mact=all]'); page2.wait_for_timeout(1500)
@@ -989,7 +989,7 @@ with sync_playwright() as p:
         let loaded=false; const O=real.ops;
         const need=()=>{if(!st.user)throw new Error('還沒登入');return st.user};
         const tx=async(id,build)=>{const u=need();const d=st.docs[id];if(!d)throw new Error('找不到');const p=build(clone(d),u);if(p){Object.assign(d,p);sv();fire()}return !!p};
-        return {ops:O,BUILTIN:null,get loaded(){return loaded},
+        return {ops:O,BUILTIN:null,allowed:(c)=>!!(c&&['trip-map-sync','fake-proj'].includes(c.projectId)),get loaded(){return loaded},
           init:async()=>{loaded=true;return true}, user:()=>st.user, onUser:()=>()=>{},
           signIn:async()=>{st.user=window.__FA_NEXT||{uid:'uid_ken',email:'ken@gmail.com',name:'Ken'};sv();return st.user},
           signOut:async()=>{mineCb=invCb=null;st.user=null;sv()},

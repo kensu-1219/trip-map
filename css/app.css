@@ -948,3 +948,4 @@ html[data-theme="nier"] .acct-head, html[data-theme="nier"] .acct-email { border
 html[data-style="modern"] .sync-row.pending { box-shadow: inset 0 0 0 1px var(--hair); border: 1px dashed var(--hair); }
 .sync-row .sync-t { overflow: hidden; }
 .sync-row .sync-t b, .sync-row .sync-t small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.sync-list { grid-template-columns: minmax(0, 1fr); }
