@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.31.0';
+  const VERSION = '1.31.1';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2294,7 +2294,7 @@
     try {
       for (const t of S.data.trips.slice()) {
         if (t.acct || t.synced || t.localOnly || !(t.places.length || t.flights || t.base)) continue;
-        if (!(await acctUpload(t, true))) break; // 失敗（離線等）就下次存檔再試
+        if (!(await acctUpload(t, true)) && !navigator.onLine) break; // 離線就等下次；其他失敗（太大等）只跳過這一趟，不擋住後面的
       }
     } finally { sweeping = false; refreshAcctBox(); }
   }
