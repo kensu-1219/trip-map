@@ -1,0 +1,153 @@
+rules_version = '2';
+// trip-map Firestore 安全規則
+// - trips/{id}：舊的「知道代碼就能讀寫」同步（匿名登入）。所有人搬到帳號版後設日期關閉。
+// - userTrips/{id}：帳號版。只認 Google 登入且 email 已驗證的帳號，依成員名單授權。
+// 這個檔案在許願流程保護名單，只能由人改；改了一定要跑 tests/rules/。
+service cloud.firestore {
+  match /databases/{database}/documents {
+
+    // ───────── 舊版同步（維持原樣，之後關閉） ─────────
+    match /trips/{tripId} {
+      allow get: if request.auth != null;
+      allow create, update: if request.auth != null
+        && tripId.matches('^[a-z0-9]{6,40}$')
+        && request.resource.data.keys().hasOnly(['data', 'updatedAt', 'by'])
+        && request.resource.data.data is string
+        && request.resource.data.data.size() < 900000;
+      allow list, delete: if false;
+    }
+
+    // ───────── 帳號版 ─────────
+    function signedIn() {
+      return request.auth != null
+        && request.auth.token.firebase.sign_in_provider == 'google.com'
+        && request.auth.token.email_verified == true
+        && request.auth.token.email is string;
+    }
+    function myEmail() { return request.auth.token.email.lower(); }
+    function isEmail(e) {
+      return e is string && e.size() <= 254 && e == e.lower()
+        && e.matches('^[^@\\s]+@[^@\\s]+\\.[^@\\s]+$');
+    }
+
+    // 文件欄位（一個不多、一個不少）
+    // members：{ uid: 加入時的 email }，用來在移除成員時連同 email 一起拿掉（被踢的人不能自己再加入）
+    function fieldsOk(d) {
+      return d.keys().hasOnly(['owner', 'ownerEmail', 'members', 'memberUids', 'memberEmails', 'data', 'updatedAt', 'by', 'savedAt'])
+        && d.keys().hasAll(['owner', 'ownerEmail', 'members', 'memberUids', 'memberEmails', 'data', 'updatedAt', 'by', 'savedAt'])
+        && d.owner is string
+        && isEmail(d.ownerEmail)
+        && d.members is map
+        && d.memberUids is list && d.memberUids.size() >= 1 && d.memberUids.size() <= 20
+        && d.memberUids.toSet().size() == d.memberUids.size()
+        && d.members.size() == d.memberUids.size()
+        && d.memberEmails is list && d.memberEmails.size() <= 20
+        && d.memberEmails.toSet().size() == d.memberEmails.size()
+        && d.data is string && d.data.toUtf8().size() < 900000
+        && d.updatedAt is int && d.updatedAt > 0
+        && d.by is string
+        && d.savedAt is timestamp;
+    }
+
+    // 每次寫入內容都要標記是誰、什麼時候（伺服器時間）
+    // updatedAt 不能超過伺服器時間 10 分鐘（防止有人寫一個未來時間讓別人的修改都被當成舊的）
+    function stamped(d) {
+      return d.by == request.auth.uid && d.savedAt == request.time
+        && d.updatedAt <= request.time.toMillis() + 600000;
+    }
+
+    function changed() {
+      return request.resource.data.diff(resource.data).affectedKeys();
+    }
+
+    match /userTrips/{tripId} {
+      function isOwner() { return request.auth.uid == resource.data.owner; }
+      function isMember() { return request.auth.uid in resource.data.memberUids; }
+      function isInvited() { return myEmail() in resource.data.memberEmails; }
+
+      // 讀單一旅程：成員或受邀者
+      allow get: if signedIn() && (isMember() || isInvited());
+
+      // 列表：只能查「memberUids 包含我」或「memberEmails 包含我」
+      // （規則會檢查查詢條件本身，查別人的或不加條件都會被拒絕）
+      allow list: if signedIn()
+        && request.query.limit <= 100
+        && (isMember() || isInvited());
+
+      // 建立：擁有者是自己、成員只有自己
+      allow create: if signedIn()
+        && tripId.matches('^[a-z0-9]{6,40}$')
+        && fieldsOk(request.resource.data)
+        && stamped(request.resource.data)
+        && request.resource.data.owner == request.auth.uid
+        && request.resource.data.ownerEmail == myEmail()
+        && request.resource.data.memberUids == [request.auth.uid]
+        && request.resource.data.members.size() == 1
+        && request.resource.data.members[request.auth.uid] == myEmail()
+        && request.resource.data.memberEmails == [myEmail()];
+
+      allow update: if signedIn()
+        && changed().size() > 0
+        && fieldsOk(request.resource.data)
+        && (editContent() || ownerManagesMembers() || inviteeJoins() || memberLeaves());
+
+      // 1. 成員改行程內容（只能動內容欄位）
+      function editContent() {
+        return isMember()
+          && changed().hasOnly(['data', 'updatedAt', 'by', 'savedAt'])
+          && stamped(request.resource.data);
+      }
+
+      // 2. 擁有者管理成員：一次最多移除一位成員（uid、members、email 一起拿掉）、增減邀請（一次最多加一個 email）
+      function ownerManagesMembers() {
+        let newUids = request.resource.data.memberUids;
+        let removed = resource.data.memberUids.removeAll(newUids);
+        let added = request.resource.data.memberEmails.removeAll(resource.data.memberEmails);
+        let md = request.resource.data.members.diff(resource.data.members);
+        return isOwner()
+          && changed().hasOnly(['members', 'memberUids', 'memberEmails'])
+          && resource.data.memberUids.hasAll(newUids)
+          && request.auth.uid in newUids
+          && md.addedKeys().size() == 0 && md.changedKeys().size() == 0
+          && (
+            (removed.size() == 0 && md.removedKeys().size() == 0)
+            || (removed.size() == 1 && removed[0] != request.auth.uid
+                && md.removedKeys() == [removed[0]].toSet()
+                && !(resource.data.members[removed[0]] in request.resource.data.memberEmails))
+          )
+          && (added.size() == 0 || (added.size() == 1 && isEmail(added[0])));
+      }
+
+      // 3. 受邀者接受邀請：只把自己的 uid 加進成員
+      function inviteeJoins() {
+        return isInvited()
+          && !isMember()
+          && changed().hasOnly(['members', 'memberUids'])
+          && request.resource.data.memberUids == resource.data.memberUids.concat([request.auth.uid])
+          && request.resource.data.members.diff(resource.data.members).affectedKeys() == [request.auth.uid].toSet()
+          && request.resource.data.members[request.auth.uid] == myEmail();
+      }
+
+      // 4. 成員退出／受邀者婉拒：只移除自己（擁有者不能退出，只能刪除）
+      function memberLeaves() {
+        return !isOwner()
+          && (isMember() || isInvited())
+          && changed().hasOnly(['members', 'memberUids', 'memberEmails'])
+          && request.resource.data.memberUids == resource.data.memberUids.removeAll([request.auth.uid])
+          && request.resource.data.members.diff(resource.data.members).addedKeys().size() == 0
+          && request.resource.data.members.diff(resource.data.members).changedKeys().size() == 0
+          && request.resource.data.members.diff(resource.data.members).removedKeys()
+               == (isMember() ? [request.auth.uid].toSet() : [].toSet())
+          && request.resource.data.memberEmails == resource.data.memberEmails.removeAll([myEmail()]);
+      }
+
+      // 刪除：只有擁有者
+      allow delete: if signedIn() && isOwner();
+    }
+
+    // 其他路徑一律拒絕
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}

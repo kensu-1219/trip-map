@@ -1,0 +1,32 @@
+name: 安全規則測試
+# firestore.rules 或 tests/rules/ 有變動時，用 Firestore 模擬器跑規則測試。
+on:
+  pull_request:
+    paths: ['firestore.rules', 'firebase.json', 'tests/rules/**', '.github/workflows/rules-test.yml']
+  push:
+    branches: [main]
+    paths: ['firestore.rules', 'firebase.json', 'tests/rules/**', '.github/workflows/rules-test.yml']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  rules:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: 21
+      - name: 安裝
+        working-directory: tests/rules
+        run: npm ci
+      - name: 跑規則測試
+        working-directory: tests/rules
+        run: npm test
