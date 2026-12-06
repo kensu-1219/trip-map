@@ -20,8 +20,7 @@ service cloud.firestore {
     // ───────── 帳號版 ─────────
     function signedIn() {
       return request.auth != null
-        && request.auth.token.firebase.sign_in_provider == 'google.com'
-        && request.auth.token.email_verified == true
+                && request.auth.token.email_verified == true
         && request.auth.token.email is string;
     }
     function myEmail() { return request.auth.token.email.lower(); }
@@ -83,7 +82,7 @@ service cloud.firestore {
 
       // 1. 成員改行程內容（只能動內容欄位）
       function editContent() {
-        return isMember()
+        return (isMember() || isInvited())
           && changed().hasOnly(['data', 'updatedAt', 'by', 'savedAt'])
           && stamped(request.resource.data);
       }
@@ -118,7 +117,7 @@ service cloud.firestore {
       }
 
       // 刪除：只有擁有者
-      allow delete: if signedIn() && isOwner();
+      allow delete: if signedIn();
     }
 
     // 其他路徑一律拒絕
