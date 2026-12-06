@@ -6,7 +6,7 @@
 - 介面文字一律繁體中文，風格跟現有畫面一致；手機（約 393px 寬）一定要能用，iOS 輸入框字級 ≥16px。
 - 使用者的行程資料存在瀏覽器 localStorage，可選 Firebase 同步（js/sync.js）。**不要改動已存資料的格式**；非改不可時要相容舊資料。
 - 不要把任何真實行程、地址、訂位代號、金鑰放進 repo。測試資料在 tests/fixtures/（假資料，不要修改）。
-- 不要修改 .github/、scripts/bot/、js/wish.js（自動流程本身和許願功能，只能由人改；許願的外觀在 js/app.js 和 css/app.css，可以改）。
+- 不要修改 .github/、scripts/bot/、js/wish.js、js/auth.js、js/sync.js、firestore.rules、tests/rules/（自動流程本身、許願、登入、同步與安全規則，只能由人改；這些功能的外觀在 js/app.js 和 css/app.css，可以改）。
 
 ## 每次修改
 1. js/app.js 的 `VERSION` 和 sw.js 的 `VERSION` 一起加一（小修第三位、新功能第二位）。

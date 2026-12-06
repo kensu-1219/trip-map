@@ -20,7 +20,11 @@
     ".github/",
     "scripts/bot/",
     "tests/fixtures/",
-    "js/wish.js"
+    "js/wish.js",
+    "js/auth.js",
+    "js/sync.js",
+    "firestore.rules",
+    "tests/rules/"
   ],
   "dataFiles": [
     "js/sync.js",
