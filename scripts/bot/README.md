@@ -8,7 +8,7 @@ Issue 加上 `claude` 標籤 → 檢查名單與額度 → Claude 修改 → 跑
 
 | 檔案 | 作用 |
 |---|---|
-| `gate.mjs` | 檢查提需求的人、加標籤的人都在 `allow` 名單，以及本月花費 |
+| `gate.mjs` | 檢查提需求的人、加標籤的人都在 `allow` 名單（不在名單的人提的需求，由 `owner` 親手加標籤即核准），以及本月花費 |
 | `run.mjs` | Claude 修改 → 跑 `tests` → 審查，最多 `maxRounds` 輪；結果寫 `bot-out/result.json` |
 | `shots.py` | 依 Claude 指定的畫面拍改前／改後（手機 393px、桌機 1366px） |
 | `publish.sh` | 記帳、存截圖到 `bot-screens` 分支、開 PR、合併、留言 |
@@ -19,7 +19,7 @@ Issue 加上 `claude` 標籤 → 檢查名單與額度 → Claude 修改 → 跑
 | 欄位 | 說明 |
 |---|---|
 | `app` | 一句話描述這個工具，寫進給 Claude 的指示 |
-| `allow` | 可以提需求的 GitHub 使用者名稱 |
+| `allow` | 可以直接提需求的 GitHub 使用者名稱（其他人的 issue 要 `owner` 看過後加標籤才會處理；他們後續留言不會被讀） |
 | `owner` | 出問題時要通知的人 |
 | `label` | 觸發標籤；workflow 裡寫死 `claude`，要改的話兩邊一起改 |
 | `model` / `reviewModel` | 修改／審查用的模型 |
