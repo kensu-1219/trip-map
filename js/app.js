@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.29.1';
+  const VERSION = '1.30.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -525,7 +525,7 @@
     const infos = legs.map(([a, b]) => { const li = legInfo(t, a, b); move += li.res.duration; dist += li.res.distance; est = est || li.res.estimated; return li; });
     const ends = C.dayEnds(t, d), hasS = !!ends.start, hasE = !!ends.end;
     const st = C.dayStartTime(t, d);
-    const tl = C.timeline(st, infos.map((x) => x.res.duration), stops.map(stayOf), hasS, hasE);
+    const tl = C.timeline(st, infos.map((x) => x.res.duration), stops.map(stayOf), hasS, hasE, stops.map(fixOf));
     const late = d === t.days && C.departDeadline(t) != null && hasE && stops.length > 0 && tl.end > C.departDeadline(t);
     const transfer = !stops.length && legs.length === 1; // 沒排地點，只有「住宿 → 機場」這種移動
     const seq = stops.length ? (hasS ? [ends.start] : []).concat(stops, hasE ? [ends.end] : []) : transfer ? [ends.start, ends.end] : [];
@@ -761,6 +761,7 @@
   const isHotel = (p) => p.cat === 'hotel';
   /** 旅宿當站點：到了就是休息，不算停留時間 */
   const stayOf = (p) => (isHotel(p) ? 0 : p.stay || 0);
+  const fixOf = (p) => p.fixTime || '';
   function stopRow(t, p, unassigned, i, n, tm) {
     const reorder = S.ui.reorder && !unassigned;
     const drag = !unassigned; // 隨時都能按住左邊的把手拖曳排序
@@ -771,7 +772,7 @@
       '<span class="num" style="--c:' + dc(unassigned ? 0 : p.day) + '"><span>' + (unassigned ? '·' : i + 1) + '</span></span>' +
       thumb(p) +
       '<span class="grow"><a href="#" data-act="focus" data-id="' + p.id + '">' + esc(p.name) + '</a>' + (p.meal ? ' <span class="mealtag">' + (p.meal === 'lunch' ? '午餐' : '晚餐') + '</span>' : '') + (p.locked ? ' <span title="已鎖定在這天" class="muted">' + I('lock') + '</span>' : '') +
-      '<br>' + (tm ? '<span class="time">' + C.hm(tm.arrive) + (isHotel(p) ? ' 到旅宿休息' : ' 抵達') + '</span> ' : '') +
+      '<br>' + (tm ? '<span class="time">' + C.hm(tm.arrive) + (isHotel(p) ? ' 到旅宿休息' : p.fixTime ? ' 已訂位' : ' 抵達') + '</span> ' : '') +
       (p.note ? '<span class="muted">' + esc(p.note.slice(0, 40)) + '</span>' : '') +
       (warn ? '<br><span class="warnline">' + I('warn') + ' ' + esc(warn) + '</span>' : '') + '</span>' +
       (reorder ? '<button class="icon-btn sm updown" data-act="up" data-id="' + p.id + '"' + (i === 0 ? ' disabled' : '') + ' title="往前">' + I('up') + '</button>' +
@@ -1111,7 +1112,7 @@
     const stops = C.dayStops(t, d);
     // 沒有打卡：依排好的時間表，現在之後要去的第一站就是下一站
     const ends = C.dayEnds(t, d);
-    const tl = C.timeline(C.dayStartTime(t, d), dayLegs(t, d).map(([a, b]) => legInfo(t, a, b).res.duration), stops.map(stayOf), !!ends.start, !!ends.end);
+    const tl = C.timeline(C.dayStartTime(t, d), dayLegs(t, d).map(([a, b]) => legInfo(t, a, b).res.duration), stops.map(stayOf), !!ends.start, !!ends.end, stops.map(fixOf));
     const nowD = new Date(), nowM = nowD.getHours() * 60 + nowD.getMinutes();
     const ni = stops.findIndex((p, i) => tl.stops[i] && tl.stops[i].depart > nowM);
     const next = ni >= 0 ? stops[ni] : null;
@@ -1260,7 +1261,7 @@
       const stops = C.dayStops(t, d); if (!stops.length) continue;
       const infos = dayLegs(t, d).map(([a, b]) => legInfo(t, a, b));
       const e0 = C.dayEnds(t, d);
-      const tl = C.timeline(C.dayStartTime(t, d), infos.map((x) => x.res.duration), stops.map(stayOf), !!e0.start, !!e0.end);
+      const tl = C.timeline(C.dayStartTime(t, d), infos.map((x) => x.res.duration), stops.map(stayOf), !!e0.start, !!e0.end, stops.map(fixOf));
       stops.forEach((p, i) => events.push({
         date: dayISO(t, d), start: tl.stops[i].arrive, end: tl.stops[i].depart, uid: t.id + '-' + p.id,
         title: 'D' + d + ' ' + C.CATS[p.cat].emoji + ' ' + p.name, location: p.address || p.name, lat: p.lat, lng: p.lng,
@@ -1780,6 +1781,8 @@
       '<label class="lbl">備註</label><textarea id="eNote" rows="3">' + esc(p.note) + '</textarea>' +
       '<div class="row gap"><label class="field grow">' + I('clock') + ' 營業時間<input id="eHours" placeholder="' + (p.hoursWeek ? '留空＝用下方每週時間' : '10:00-18:00') + '" value="' + esc(p.hours) + '"></label></div>' +
       (p.hoursWeek ? '<div class="muted small">每週：' + esc(C.weekSummary(p.hoursWeek)) + '（自動帶入；上面填了就以上面為準）</div>' : '') +
+      '<div class="row gap"><label class="field grow">' + I('clock') + ' 指定抵達時間（例如訂好位的餐廳）<input type="time" id="eFix" step="300" value="' + esc(p.fixTime || '') + '"></label></div>' +
+      '<div class="muted small">填了，行程就用這個時間，後面的地點接著往後排；清空＝照車程自動推算。</div>' +
       '<label class="check"><input type="checkbox" id="eLock"' + (p.locked ? ' checked' : '') + '> 鎖定在這天（自動排行程不會移動）</label>' +
       '<div class="muted small">座標 ' + p.lat.toFixed(6) + ', ' + p.lng.toFixed(6) + '</div>' +
       '<div class="row gap end"><button class="btn danger" data-mact="del">刪除</button><span class="grow"></span><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">儲存</button></div>', {
@@ -1787,6 +1790,7 @@
         p.name = $('#eName').value.trim().slice(0, 200) || p.name;
         p.note = $('#eNote').value.slice(0, 2000);
         p.locked = $('#eLock').checked && p.day > 0;
+        p.fixTime = /^\d{2}:\d{2}$/.test($('#eFix').value) ? $('#eFix').value : '';
         const sel = $('#eCat .catopt.on'); if (sel) p.cat = sel.dataset.cat;
         p.hours = $('#eHours').value.trim().slice(0, 60);
         closeModal(); save(); renderAll();
@@ -2064,7 +2068,7 @@
       if (!stops.length) continue;
       const infos = dayLegs(t, d).map(([a, b]) => legInfo(t, a, b));
       const e0 = C.dayEnds(t, d), hb = !!e0.start, he = !!e0.end;
-      const tl = C.timeline(C.dayStartTime(t, d), infos.map((x) => x.res.duration), stops.map(stayOf), hb, he);
+      const tl = C.timeline(C.dayStartTime(t, d), infos.map((x) => x.res.duration), stops.map(stayOf), hb, he, stops.map(fixOf));
       lines.push('', '【Day ' + d + (dayDate(t, d) ? ' ' + dayDate(t, d) : '') + '】');
       let li = 0;
       const legTxt = (x) => '   ↓ ' + C.MODES[x.mode].icon + ' ' + (x.res.estimated ? '約' : '') + C.fmtDur(x.res.duration) + '（' + C.fmtDist(x.res.distance) + '）' + ((t.legNotes || {})[x.key] ? ' ' + t.legNotes[x.key] : '');
