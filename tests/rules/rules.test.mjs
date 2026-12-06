@@ -36,6 +36,7 @@ function seedTrip(over = {}) {
   return {
     owner: 'uid_ken',
     ownerEmail: 'ken@gmail.com',
+    members: { uid_ken: 'ken@gmail.com', uid_ana: 'ana@gmail.com' },
     memberUids: ['uid_ken', 'uid_ana'],
     memberEmails: ['ken@gmail.com', 'ana@gmail.com', 'bob@gmail.com'],
     data: '{"name":"假的京都行"}',
@@ -62,17 +63,22 @@ async function read(id = T) {
 const newTrip = (over = {}) => ({
   owner: 'uid_ken',
   ownerEmail: 'ken@gmail.com',
+  members: { uid_ken: 'ken@gmail.com' },
   memberUids: ['uid_ken'],
   memberEmails: ['ken@gmail.com'],
   data: '{"name":"新旅程"}',
-  updatedAt: 2,
+  updatedAt: Date.now(),
   by: 'uid_ken',
   savedAt: serverTimestamp(),
   ...over,
 });
 const edit = (uid, over = {}) => ({
-  data: '{"name":"改過"}', updatedAt: 3, by: uid, savedAt: serverTimestamp(), ...over,
+  data: '{"name":"改過"}', updatedAt: Date.now(), by: uid, savedAt: serverTimestamp(), ...over,
 });
+// 操作成員名單用的寫法（對應前端會送出的內容）
+const KEN = { uid_ken: 'ken@gmail.com' };
+const joinBob = { members: { ...KEN, uid_ana: 'ana@gmail.com', uid_bob: 'bob@gmail.com' }, memberUids: ['uid_ken', 'uid_ana', 'uid_bob'] };
+const kickAna = { members: KEN, memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com', 'bob@gmail.com'] };
 
 before(async () => {
   env = await initializeTestEnvironment({
@@ -154,6 +160,10 @@ describe('列出旅程', () => {
     await assertFails(getDocs(query(col(as('eve')), where('memberUids', 'array-contains', 'uid_ken'), limit(100))));
     await assertFails(getDocs(query(col(as('eve')), where('memberEmails', 'array-contains', 'ken@gmail.com'), limit(100))));
   });
+  test('用 owner == 或 array-contains-any 查不行（前端只能用 array-contains 我自己）', async () => {
+    await assertFails(getDocs(query(col(as('ken')), where('owner', '==', 'uid_ken'), limit(100))));
+    await assertFails(getDocs(query(col(as('eve')), where('memberUids', 'array-contains-any', ['uid_eve', 'uid_ken']), limit(100))));
+  });
   test('不加條件列出全部不行（就算是擁有者）', async () => {
     await assertFails(getDocs(query(col(as('ken')), limit(100))));
   });
@@ -182,6 +192,12 @@ describe('建立旅程', () => {
     'data 太大（≥ 900KB）': { data: 'x'.repeat(900000) },
     'updatedAt 不是數字': { updatedAt: '2' },
     '多一個欄位': { admin: true },
+    'members 塞別人': { members: { uid_ken: 'ken@gmail.com', uid_ana: 'ana@gmail.com' } },
+    'members 的 email 不是自己': { members: { uid_ken: 'ana@gmail.com' } },
+    'updatedAt 是未來很久以後（卡死同步）': { updatedAt: 9e15 },
+    'updatedAt 是小數': { updatedAt: 1.5 },
+    'updatedAt 是負數': { updatedAt: -1 },
+    '中文 data 超過 900KB（以位元組計）': { data: '京'.repeat(300000) },
   };
   for (const [name, over] of Object.entries(bad)) {
     test('不行：' + name, async () => {
@@ -196,6 +212,10 @@ describe('建立旅程', () => {
     for (const id of ['TRIP0000000000AB', 'ab12', 'trip-000000000ab']) {
       await assertFails(setDoc(tripDoc(as('ken'), id), newTrip()));
     }
+  });
+  test('token 沒有 email 不行', async () => {
+    const db = env.authenticatedContext('uid_ken', { email_verified: true, firebase: { sign_in_provider: 'google.com' } }).firestore();
+    await assertFails(setDoc(tripDoc(db, NEW), newTrip()));
   });
   test('data 剛好在上限內可以', async () => {
     await assertSucceeds(setDoc(tripDoc(as('ken'), NEW), newTrip({ data: 'x'.repeat(899000) })));
@@ -217,6 +237,14 @@ describe('修改行程內容', () => {
     await assertFails(updateDoc(tripDoc(as('ana')), edit('uid_ken')));
     await assertFails(updateDoc(tripDoc(as('ana')), edit('uid_ana', { savedAt: Timestamp.fromMillis(5) })));
   });
+  test('updatedAt 寫未來時間不行（容許 10 分鐘時鐘誤差）', async () => {
+    await assertFails(updateDoc(tripDoc(as('ana')), edit('uid_ana', { updatedAt: Date.now() + 3600e3 })));
+    await assertSucceeds(updateDoc(tripDoc(as('ana')), edit('uid_ana', { updatedAt: Date.now() + 120e3 })));
+  });
+  test('沒有任何變動的寫入不行（不白白消耗額度）', async () => {
+    await assertFails(updateDoc(tripDoc(as('ana')), { updatedAt: 1 }));
+    await assertFails(updateDoc(tripDoc(as('bob')), { memberEmails: seedTrip().memberEmails }));
+  });
   test('受邀但還沒加入的人不能改內容', async () => {
     await assertFails(updateDoc(tripDoc(as('bob')), edit('uid_bob')));
   });
@@ -231,8 +259,8 @@ describe('修改行程內容', () => {
     await assertFails(updateDoc(tripDoc(as('ana')), { ownerEmail: 'ana@gmail.com' }));
   });
   test('成員不能踢人、不能拉人、不能邀請', async () => {
-    await assertFails(updateDoc(tripDoc(as('ana')), { memberUids: ['uid_ana'] }));
-    await assertFails(updateDoc(tripDoc(as('ana')), { memberUids: ['uid_ken', 'uid_ana', 'uid_eve'] }));
+    await assertFails(updateDoc(tripDoc(as('ana')), { members: { uid_ana: 'ana@gmail.com' }, memberUids: ['uid_ana'] }));
+    await assertFails(updateDoc(tripDoc(as('ana')), { members: { ...seedTrip().members, uid_eve: 'eve@gmail.com' }, memberUids: ['uid_ken', 'uid_ana', 'uid_eve'] }));
     await assertFails(updateDoc(tripDoc(as('ana')), { memberEmails: arrayUnion('eve@gmail.com') }));
   });
   test('成員不能在改內容時夾帶成員名單變更', async () => {
@@ -261,23 +289,36 @@ describe('擁有者管理成員', () => {
     await seed(seedTrip({ memberEmails: ['ken@gmail.com', ...many] })); // 剛好 20
     await assertFails(updateDoc(tripDoc(as('ken')), { memberEmails: arrayUnion('eve@gmail.com') }));
   });
+  test('email 重複不行', async () => {
+    await assertFails(updateDoc(tripDoc(as('ken')), { memberEmails: [...seedTrip().memberEmails, 'bob@gmail.com'] }));
+  });
   test('移除成員（uid 和 email 一起）後，對方就讀不到也列不到', async () => {
-    await assertSucceeds(updateDoc(tripDoc(as('ken')), {
-      memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com', 'bob@gmail.com'],
-    }));
+    await assertSucceeds(updateDoc(tripDoc(as('ken')), kickAna));
     await assertFails(getDoc(tripDoc(as('ana'))));
     const r = await getDocs(query(collection(as('ana'), 'userTrips'), where('memberUids', 'array-contains', 'uid_ana'), limit(100)));
     assert(r.size === 0);
+  });
+  test('被移除的成員不能自己再加入；只拿掉 uid、留下 email 的移除不允許', async () => {
+    await assertFails(updateDoc(tripDoc(as('ken')), { members: KEN, memberUids: ['uid_ken'] }));
+    await assertSucceeds(updateDoc(tripDoc(as('ken')), kickAna));
+    await assertFails(updateDoc(tripDoc(as('ana')), { members: { ...KEN, uid_ana: 'ana@gmail.com' }, memberUids: ['uid_ken', 'uid_ana'] }));
+  });
+  test('一次移除兩位成員不行（要一位一位移除）', async () => {
+    await seed(seedTrip({ members: { ...seedTrip().members, uid_bob: 'bob@gmail.com' }, memberUids: ['uid_ken', 'uid_ana', 'uid_bob'] }));
+    await assertFails(updateDoc(tripDoc(as('ken')), { members: KEN, memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com'] }));
+  });
+  test('移除成員時 members 和 memberUids 必須一致', async () => {
+    await assertFails(updateDoc(tripDoc(as('ken')), { memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com', 'bob@gmail.com'] }));
   });
   test('取消邀請後受邀者讀不到', async () => {
     await assertSucceeds(updateDoc(tripDoc(as('ken')), { memberEmails: ['ken@gmail.com', 'ana@gmail.com'] }));
     await assertFails(getDoc(tripDoc(as('bob'))));
   });
   test('擁有者不能直接把別人的 uid 加進成員（必須對方自己接受）', async () => {
-    await assertFails(updateDoc(tripDoc(as('ken')), { memberUids: ['uid_ken', 'uid_ana', 'uid_eve'] }));
+    await assertFails(updateDoc(tripDoc(as('ken')), { members: { ...seedTrip().members, uid_eve: 'eve@gmail.com' }, memberUids: ['uid_ken', 'uid_ana', 'uid_eve'] }));
   });
   test('擁有者不能把自己移出成員', async () => {
-    await assertFails(updateDoc(tripDoc(as('ken')), { memberUids: ['uid_ana'] }));
+    await assertFails(updateDoc(tripDoc(as('ken')), { members: { uid_ana: 'ana@gmail.com' }, memberUids: ['uid_ana'] }));
   });
   test('擁有者不能轉移 owner（目前不支援）', async () => {
     await assertFails(updateDoc(tripDoc(as('ken')), { owner: 'uid_ana' }));
@@ -287,41 +328,52 @@ describe('擁有者管理成員', () => {
 // ───────────────────────── 受邀者加入 ─────────────────────────
 describe('受邀者接受邀請', () => {
   test('把自己的 uid 加進成員可以，之後就能改內容', async () => {
-    await assertSucceeds(updateDoc(tripDoc(as('bob')), { memberUids: ['uid_ken', 'uid_ana', 'uid_bob'] }));
+    await assertSucceeds(updateDoc(tripDoc(as('bob')), joinBob));
     await assertSucceeds(updateDoc(tripDoc(as('bob')), edit('uid_bob')));
     assert((await read()).memberUids.includes('uid_bob'));
   });
   test('陌生人不能自己加入', async () => {
-    await assertFails(updateDoc(tripDoc(as('eve')), { memberUids: ['uid_ken', 'uid_ana', 'uid_eve'] }));
+    await assertFails(updateDoc(tripDoc(as('eve')), { members: { ...seedTrip().members, uid_eve: 'eve@gmail.com' }, memberUids: ['uid_ken', 'uid_ana', 'uid_eve'] }));
   });
-  test('加入時不能順便加別人、刪別人、改內容、改邀請名單', async () => {
-    await assertFails(updateDoc(tripDoc(as('bob')), { memberUids: ['uid_ken', 'uid_ana', 'uid_bob', 'uid_eve'] }));
-    await assertFails(updateDoc(tripDoc(as('bob')), { memberUids: ['uid_ken', 'uid_bob'] }));
-    await assertFails(updateDoc(tripDoc(as('bob')), { memberUids: ['uid_ken', 'uid_ana', 'uid_bob'], ...edit('uid_bob') }));
-    await assertFails(updateDoc(tripDoc(as('bob')), { memberUids: ['uid_ken', 'uid_ana', 'uid_bob'], memberEmails: arrayUnion('eve@gmail.com') }));
+  test('加入時不能順便加別人、刪別人、改內容、改邀請名單、冒用別的 email', async () => {
+    await assertFails(updateDoc(tripDoc(as('bob')), { members: { ...joinBob.members, uid_eve: 'eve@gmail.com' }, memberUids: ['uid_ken', 'uid_ana', 'uid_bob', 'uid_eve'] }));
+    await assertFails(updateDoc(tripDoc(as('bob')), { members: { ...KEN, uid_bob: 'bob@gmail.com' }, memberUids: ['uid_ken', 'uid_bob'] }));
+    await assertFails(updateDoc(tripDoc(as('bob')), { ...joinBob, ...edit('uid_bob') }));
+    await assertFails(updateDoc(tripDoc(as('bob')), { ...joinBob, memberEmails: arrayUnion('eve@gmail.com') }));
+    await assertFails(updateDoc(tripDoc(as('bob')), { ...joinBob, members: { ...joinBob.members, uid_bob: 'ken@gmail.com' } }));
+    await assertFails(updateDoc(tripDoc(as('bob')), { memberUids: joinBob.memberUids })); // members 沒跟著加
+  });
+  test('成員已滿 20 人時不能再加入', async () => {
+    const uids = Array.from({ length: 19 }, (_, i) => 'uid_p' + i);
+    await seed(seedTrip({
+      members: Object.fromEntries([['uid_ken', 'ken@gmail.com'], ...uids.map((u) => [u, u.slice(4) + '@gmail.com'])]),
+      memberUids: ['uid_ken', ...uids],
+      memberEmails: ['ken@gmail.com', 'bob@gmail.com'],
+    }));
+    const m = (await read()).members;
+    await assertFails(updateDoc(tripDoc(as('bob')), { members: { ...m, uid_bob: 'bob@gmail.com' }, memberUids: ['uid_ken', ...uids, 'uid_bob'] }));
   });
 });
 
 // ───────────────────────── 退出／婉拒 ─────────────────────────
 describe('成員退出、受邀者婉拒', () => {
   test('成員退出（移除自己的 uid 和 email）後讀不到', async () => {
-    await assertSucceeds(updateDoc(tripDoc(as('ana')), {
-      memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com', 'bob@gmail.com'],
-    }));
+    await assertSucceeds(updateDoc(tripDoc(as('ana')), kickAna));
     await assertFails(getDoc(tripDoc(as('ana'))));
   });
   test('受邀者婉拒（移除自己的 email）可以', async () => {
     await assertSucceeds(updateDoc(tripDoc(as('bob')), { memberEmails: ['ken@gmail.com', 'ana@gmail.com'] }));
     await assertFails(getDoc(tripDoc(as('bob'))));
   });
-  test('退出時不能順便移除別人', async () => {
-    await assertFails(updateDoc(tripDoc(as('ana')), { memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com'] }));
+  test('退出時不能順便移除別人；婉拒時不能順便刪別人的邀請', async () => {
+    await assertFails(updateDoc(tripDoc(as('ana')), { members: KEN, memberUids: ['uid_ken'], memberEmails: ['ken@gmail.com'] }));
+    await assertFails(updateDoc(tripDoc(as('bob')), { memberEmails: ['ken@gmail.com'] }));
   });
   test('只移除 uid、留下 email 不行（避免成員名單不一致）', async () => {
-    await assertFails(updateDoc(tripDoc(as('ana')), { memberUids: ['uid_ken'] }));
+    await assertFails(updateDoc(tripDoc(as('ana')), { members: KEN, memberUids: ['uid_ken'] }));
   });
   test('擁有者不能退出（只能刪除旅程）', async () => {
-    await assertFails(updateDoc(tripDoc(as('ken')), { memberUids: ['uid_ana'], memberEmails: ['ana@gmail.com', 'bob@gmail.com'] }));
+    await assertFails(updateDoc(tripDoc(as('ken')), { members: { uid_ana: 'ana@gmail.com' }, memberUids: ['uid_ana'], memberEmails: ['ana@gmail.com', 'bob@gmail.com'] }));
   });
 });
 
@@ -350,6 +402,8 @@ describe('舊版 trips（維持原行為）與其他路徑', () => {
     await assertFails(deleteDoc(legacy(anon())));
     await assertFails(setDoc(legacy(anon()), { data: '{}', updatedAt: 1, by: 'x', owner: 'x' }));
     await assertFails(getDoc(legacy(env.unauthenticatedContext().firestore())));
+    await assertFails(setDoc(legacy(anon(), 'BAD-ID'), { data: '{}', updatedAt: 1, by: 'x' }));
+    await assertFails(setDoc(legacy(anon()), { data: 'x'.repeat(900000), updatedAt: 1, by: 'x' }));
   });
   test('其他集合一律拒絕', async () => {
     await assertFails(setDoc(doc(as('ken'), 'users', 'uid_ken'), { a: 1 }));
