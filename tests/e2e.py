@@ -64,7 +64,7 @@ def handle(route):
             if k in q or q in k:
                 res.append({'name': k, 'display_name': k + ', 日本', 'lat': str(la), 'lon': str(lo)})
         if not res and q.endswith(' 東京') and '找不到' not in q:
-            h = abs(hash(q)) % 1000
+            import zlib; h = zlib.crc32(q.encode()) % 1000  # 固定值：Python 的 hash() 每次執行都不同，會讓測試時好時壞
             res.append({'name': q[:-3], 'display_name': q[:-3] + ', 東京, 日本', 'lat': str(35.62 + (h % 100) / 1000), 'lon': str(139.68 + (h // 10) / 1000)})
         return route.fulfill(status=200, content_type='application/json', headers={'Access-Control-Allow-Origin': '*'}, body=json.dumps(res))
     if 'routes.googleapis.com' in url:
@@ -397,6 +397,38 @@ with sync_playwright() as p:
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
     check('設定裡有「檢查更新並重新整理」', page2.locator('[data-mact=update]').count() == 1)
     page2.click('[data-mact=close]')
+    # 配對其他裝置（Firebase 用記憶體假資料代替）
+    FAKE_SY = """(()=>{const S=window.TripSync;window.__fb=window.__fb||{};S.init=async()=>{};S.push=async(t)=>{window.__fb[t.id]=JSON.parse(JSON.stringify(t))};
+      S.fetchOnce=async(id)=>{if(!window.__fb[id])throw new Error('not found');return JSON.parse(JSON.stringify(window.__fb[id]))};S.watch=()=>{};S.stop=()=>{};})()"""
+    page2.evaluate(FAKE_SY)
+    page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.renderAll()})()")
+    page2.click('#btnSettings'); page2.wait_for_timeout(200)
+    check('設定裡有「掃描配對 QR code」和「配對其他裝置」', page2.locator('[data-act=scanPair]').count() == 1 and page2.locator('[data-act=pairOpen]').count() == 1)
+    page2.click('[data-act=pairOpen]'); page2.wait_for_timeout(400)
+    page2.click('[data-mact=all]'); page2.wait_for_timeout(1500)
+    ntrips = page2.evaluate("TripApp.S.data.trips.filter(x=>x.places.length||x.flights).length")
+    check('一鍵把所有旅程開啟同步', page2.evaluate("TripApp.S.data.trips.filter(x=>x.synced).length") == ntrips and ntrips >= 1, str(ntrips))
+    check('配對視窗顯示 QR code', page2.locator('#pairQR svg').count() == 1)
+    page2.screenshot(path=f'{OUT}/44_pair_qr.png')
+    # 用 zxing 把畫出來的 QR code 讀回來，確認內容正確
+    qr_text = page2.evaluate("""(async()=>{const svg=document.querySelector('#pairQR svg');const xml=new XMLSerializer().serializeToString(svg);
+      const img=new Image();img.src='data:image/svg+xml;base64,'+btoa(unescape(encodeURIComponent(xml)));await img.decode();
+      const c=document.createElement('canvas');c.width=c.height=480;const g=c.getContext('2d');g.fillStyle='#fff';g.fillRect(0,0,480,480);g.drawImage(img,40,40,400,400);
+      const r=await new ZXing.BrowserQRCodeReader().decodeFromImageUrl(c.toDataURL());return r.getText()})()""")
+    ids = page2.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
+    check('QR code 讀得出來、帶了所有同步中的旅程', '?pair=' in qr_text and all(i in qr_text for i in ids) and '#fb=' in qr_text, qr_text[:80])
+    fbdata = page2.evaluate("JSON.stringify(window.__fb)")
+    page2.click('[data-mact=close]')
+    # 另一台裝置：在 App 裡貼上配對連結（相機掃到的內容一樣走這條）
+    dev = br.new_context(viewport={'width': 393, 'height': 852}); dev.route('**/*', handle); pd = dev.new_page()
+    pd.goto(BASE); pd.wait_for_timeout(1500)
+    pd.evaluate(FAKE_SY); pd.evaluate(f"window.__fb={fbdata}")
+    pd.click('#btnSettings'); pd.click('[data-act=scanPair]'); pd.wait_for_selector('#pairTxt')
+    pd.fill('#pairTxt', qr_text); pd.click('[data-mact=paste]'); pd.wait_for_timeout(1500)
+    got = pd.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
+    check('另一台裝置配對後拿到全部同步旅程', sorted(got) == sorted(ids), str(got))
+    dev.close()
+    page2.evaluate("TripApp.S.data.settings.fbConfig=null")
     # 許願給 Claude
     page2.click('#tabs button[data-tab=list]'); page2.click('[data-act=listSeg][data-k=wish]'); page2.wait_for_timeout(800)
     check('清單有「許願」分頁、列出最近需求與狀態', '已上線' in page2.inner_text('#wishList') and '舊的需求' in page2.inner_text('#wishList'))

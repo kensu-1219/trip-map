@@ -915,3 +915,10 @@ html .chip.dchip.on, html[data-style] .chip.dchip.on, html[data-theme] .chip.dch
 .wish-steps code { font-family: var(--mono); background: var(--soft); padding: 0 4px; border-radius: 4px; }
 html[data-theme="nier"] .wish-item, html[data-theme="nier"] .wish-st { border-radius: 0; }
 .btn.block.list-only { margin: 10px 0 4px; justify-content: center; font-weight: 700; }
+/* 配對其他裝置 */
+.pair-qr { display: grid; place-items: center; margin: 10px auto 8px; padding: 12px; width: 264px; max-width: 100%; background: #fff; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); }
+.pair-qr .qr { width: 240px; height: 240px; display: block; }
+.scan-box { position: relative; width: 100%; aspect-ratio: 1; max-height: 52vh; margin: 8px 0; border-radius: 14px; overflow: hidden; background: #111; }
+.scan-box video { width: 100%; height: 100%; object-fit: cover; }
+.scan-box::after { content: ''; position: absolute; inset: 18%; border: 3px solid rgba(255,255,255,.85); border-radius: 12px; box-shadow: 0 0 0 999px rgba(0,0,0,.25); pointer-events: none; }
+html[data-theme="nier"] .pair-qr, html[data-theme="nier"] .scan-box { border-radius: 0; }

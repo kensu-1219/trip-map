@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.26.2';
+  const VERSION = '1.27.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2014,7 +2014,7 @@
     else {
       const join = baseUrl() + '?join=' + t.id + '#fb=' + C.b64urlEncode(new TextEncoder().encode(JSON.stringify(fb)));
       syncPart = '<label class="lbl">共同編輯連結（拿到的人修改也會同步給你）</label><div class="row gap"><input readonly value="' + esc(join) + '" class="grow" id="joinLink"><button class="btn sm" data-mact="copyJoin">複製</button></div>' +
-        '<button class="btn sm ghost" data-mact="disableSync">停止同步（保留本機資料）</button>';
+        '<button class="btn sm ghost" data-mact="disableSync">停止同步（保留本機資料）</button> <button class="btn sm" data-mact="pair">' + I('cloud') + ' 配對其他裝置（QR code）</button>';
     }
     openModal('<h3>分享與備份</h3>' +
       '<label class="lbl">行程快照連結（對方點開即可匯入一份副本）</label>' +
@@ -2048,6 +2048,7 @@
         catch (e) { modalMsg('同步失敗', esc(e.message) + '<br>請檢查 Firebase 設定與 README 的安全規則步驟。'); }
       },
       disableSync: () => { t.synced = false; SY.stop(t.id); save({ silent: true }); updateBadge(); shareModal(); },
+      pair: () => { closeModal(); pairModal(); },
     });
   }
   function tripText(t) {
@@ -2240,12 +2241,121 @@
       },
     });
   }
+  /* ---------- 配對其他裝置：一個 QR code 帶走所有同步中的旅程 ---------- */
+  /** 解析共同編輯連結（?join=）或配對連結（?pair=），回傳 { ids, cfg } */
+  function parseSyncLink(text) {
+    const m = String(text || '').match(/https?:\/\/[A-Za-z0-9._~:/?#\[\]@!$&'()*+,;=%-]+/);
+    if (!m) return null;
+    let u; try { u = new URL(m[0]); } catch (e) { return null; }
+    const ids = (u.searchParams.get('pair') || u.searchParams.get('join') || '').split(',').map((x) => x.trim()).filter((x) => /^[A-Za-z0-9_-]{6,40}$/.test(x)).slice(0, 30);
+    if (!ids.length) return null;
+    let cfg = null;
+    const hm = u.hash.match(/^#fb=([A-Za-z0-9_-]+)/);
+    try { if (hm) cfg = JSON.parse(new TextDecoder().decode(C.b64urlDecode(hm[1]))); } catch (e) { /* 壞掉就用本機設定 */ }
+    return { ids, cfg: SY.parseConfig(cfg) || settings().fbConfig };
+  }
+  async function joinFromLink(text) {
+    const r = parseSyncLink(text);
+    if (!r) { modalMsg('看不懂這個連結', '請用電腦「分享 → 配對其他裝置」的 QR code，或「共同編輯連結」。'); return false; }
+    if (!r.cfg) { modalMsg('無法加入', '連結缺少同步設定。'); return false; }
+    const mine = settings().fbConfig;
+    if (mine && mine.projectId !== r.cfg.projectId) { modalMsg('同步設定不同', '這個連結用的是另一個 Firebase 專案（' + esc(r.cfg.projectId) + '），跟這台的設定（' + esc(mine.projectId) + '）不一樣。請先在設定裡改成同一組。'); return false; }
+    toast('正在載入共用行程…', 8000);
+    try { await SY.init(r.cfg); } catch (e) { modalMsg('連不上同步服務', esc(e.message)); return false; }
+    if (!settings().fbConfig) settings().fbConfig = r.cfg;
+    const got = [], bad = [];
+    for (const id of r.ids) {
+      try {
+        const remote = C.sanitizeTrip(await SY.fetchOnce(id));
+        remote.id = id; remote.synced = true;
+        const exist = S.data.trips.findIndex((x) => x.id === id);
+        // 這台的版本比較新（例如離線時改過）：保留這台的，再推上去
+        if (exist >= 0 && (S.data.trips[exist].updatedAt || 0) > (remote.updatedAt || 0)) {
+          const mineT = S.data.trips[exist]; mineT.synced = true;
+          try { await SY.push(mineT); } catch (e) { /* 下次存檔再推 */ }
+          watchTrip(mineT); got.push(mineT); continue;
+        }
+        if (exist >= 0) S.data.trips[exist] = remote; else S.data.trips.push(remote);
+        watchTrip(remote); got.push(remote);
+      } catch (e) { bad.push(id); }
+    }
+    if (!got.length) { modalMsg('無法加入共用行程', bad.length ? '找不到這些旅程，可能電腦那邊已停止同步。' : ''); return false; }
+    S.data.current = got[0].id; save({ silent: true, fromRemote: true }); renderAll(true);
+    toast(got.length === 1 ? '已加入共用行程「' + got[0].name + '」' : '已配對 ' + got.length + ' 趟旅程' + (bad.length ? '（' + bad.length + ' 趟找不到）' : ''), 6000);
+    return true;
+  }
+  function pairUrl() {
+    const ids = S.data.trips.filter((x) => x.synced).map((x) => x.id);
+    return baseUrl() + '?pair=' + ids.join(',') + '#fb=' + C.b64urlEncode(new TextEncoder().encode(JSON.stringify(settings().fbConfig)));
+  }
+  async function pairModal() {
+    const fb = settings().fbConfig;
+    if (!fb) { modalMsg('還沒設定同步', '先到「設定」貼上 Firebase 設定，這台才能配對其他裝置。'); return; }
+    const off = S.data.trips.filter((x) => !x.synced && (x.places.length || x.flights));
+    const on = S.data.trips.filter((x) => x.synced);
+    const draw = async () => {
+      const box = $('#pairQR'); if (!box) return;
+      if (!S.data.trips.some((x) => x.synced)) { box.innerHTML = '<div class="empty sm">還沒有旅程開啟同步</div>'; return; }
+      try {
+        const Z = await loadZX();
+        const svg = new Z.BrowserQRCodeSvgWriter().write(pairUrl(), 240, 240);
+        svg.setAttribute('class', 'qr'); box.innerHTML = ''; box.appendChild(svg);
+      } catch (e) { box.innerHTML = '<div class="empty sm">產生 QR code 失敗，改用「複製配對連結」</div>'; }
+    };
+    openModal('<h3>配對其他裝置</h3>' +
+      '<p class="muted small">在手機的旅遊地圖 App 裡：設定 →「掃描配對 QR code」，對準下面的圖。同步中的旅程會一次帶過去，之後兩邊即時更新。</p>' +
+      '<div id="pairQR" class="pair-qr"></div>' +
+      '<div class="muted small">會帶過去：' + (on.length ? on.map((x) => esc(x.name)).join('、') : '（無）') + '</div>' +
+      (off.length ? '<button class="btn block" data-mact="all" style="margin-top:8px">' + I('cloud') + ' 先把其他 ' + off.length + ' 趟也開啟同步</button>' : '') +
+      '<div class="row gap" style="margin-top:10px"><button class="btn" data-mact="copy">' + I('copy') + ' 複製配對連結</button><span class="grow"></span><button class="btn primary" data-mact="close">完成</button></div>', {
+      copy: () => { if (!S.data.trips.some((x) => x.synced)) { toast('還沒有旅程開啟同步'); return; } copyText(pairUrl()); },
+      all: async () => {
+        try {
+          await SY.init(fb);
+          for (const x of off) { await SY.push(x); x.synced = true; watchTrip(x); }
+          save({ silent: true }); updateBadge(); toast('已開啟 ' + off.length + ' 趟旅程的同步'); pairModal();
+        } catch (e) { modalMsg('同步失敗', esc(e.message)); }
+      },
+    });
+    draw();
+  }
+  /** 用相機掃配對 QR code（主畫面的 App 裡也能用，不會跑去 Safari） */
+  let scanStop = null; // 關視窗時（任何方式）都要停掉相機和解碼迴圈
+  async function scanPairModal() {
+    let reader = null, cancelled = false;
+    const stop = () => { cancelled = true; try { if (reader) reader.reset(); } catch (e) { /* 已停止 */ } reader = null; scanStop = null; };
+    scanStop = stop;
+    openModal('<h3>掃描配對 QR code</h3><p class="muted small">在電腦上按「分享 → 配對其他裝置」，把手機對準畫面上的 QR code。</p>' +
+      '<div class="scan-box"><video id="scanV" playsinline muted></video></div><div id="scanMsg" class="muted small">開啟相機中…</div>' +
+      '<label class="lbl">或貼上配對連結／共同編輯連結</label><div class="row gap"><input id="pairTxt" class="grow" placeholder="https://…?pair=…"><button class="btn" data-mact="paste">加入</button></div>' +
+      '<div class="row end" style="margin-top:10px"><button class="btn" data-mact="close">取消</button></div>', {
+      paste: async () => { const v = $('#pairTxt').value.trim(); if (!v) return; stop(); closeModal(); await joinFromLink(v); },
+      close: () => { stop(); closeModal(); },
+    });
+    try {
+      const Z = await loadZX();
+      if (!$('#scanV')) return;
+      if (cancelled || !$('#scanV')) return;
+      reader = new Z.BrowserQRCodeReader();
+      let done = false;
+      await reader.decodeFromConstraints({ video: { facingMode: 'environment' } }, $('#scanV'), async (res) => {
+        if (!res || done) return;
+        if (!parseSyncLink(res.getText())) { const m = $('#scanMsg'); if (m) m.textContent = '這不是配對用的 QR code'; return; }
+        done = true; stop(); closeModal(); await joinFromLink(res.getText());
+      });
+      if (cancelled || !$('#scanV')) { try { reader && reader.reset(); } catch (e) { /* */ } return; }
+      const m = $('#scanMsg'); if (m) m.textContent = '對準 QR code…';
+    } catch (e) {
+      const m = $('#scanMsg'); if (m) m.innerHTML = '<b class="warn">開不了相機（' + esc(e.name === 'NotAllowedError' ? '沒有允許使用相機' : e.message || e.name) + '）。可以改貼連結。</b>';
+    }
+  }
   function settingsModal() {
     const s = settings(), t = trip();
     const nPl = t.places.length, nIn = t.places.filter((p) => p.day > 0).length;
     openModal('<h3>設定</h3>' +
       '<div id="sSummary" class="muted" style="font-size:13px;margin:4px 0 -4px">' + (t.days | 0) + ' 天 · ' + nPl + ' 個地點 · 已排入 ' + nIn + ' 個</div>' +
       '<button class="opt-row" data-act="openWish" style="margin-top:10px"><span class="opt-ic">' + I('wish') + '</span><span class="opt-t"><b>許願給 Claude</b><small>想改什麼直接寫，自動修改上線</small></span><span class="opt-go">' + I('next') + '</span></button>' +
+      '<div class="row gap" style="margin-top:8px"><button class="btn grow" data-act="scanPair">' + I('camera') + ' 掃描配對 QR code</button>' + (s.fbConfig ? '<button class="btn grow" data-act="pairOpen">' + I('cloud') + ' 配對其他裝置</button>' : '') + '</div>' +
       '<label class="lbl">旅程名稱</label><div class="row gap"><input id="sName" value="' + esc(t.name) + '" class="grow"></div>' +
       '<label class="lbl">' + I('theme') + ' 這趟旅程的主題風格（點一下預覽）</label>' + themePicker(t.theme || 'auto') +
       '<label class="lbl">' + I('money') + ' 花費幣別（顯示用，例如 ¥、JPY、NT$）</label><input id="sCur" value="' + esc(t.currency || '') + '" maxlength="5" placeholder="¥" style="width:120px">' +
@@ -2321,7 +2431,11 @@
     const f = $('#modalBody input:not([readonly]), #modalBody textarea');
     if (f && window.innerWidth >= 900) f.focus();
   }
-  function closeModal() { const hadTheme = !!$('#modalBody .themepick'); $('#modal').hidden = true; $('#modalBody').innerHTML = ''; modalActs = {}; if (hadTheme) { applyTheme(); renderMap(false); } }
+  function closeModal() {
+    if (scanStop) scanStop();
+    // 視窗裡有相機畫面（掃 QR code）就先把相機關掉
+    document.querySelectorAll('#modalBody video').forEach((v) => { try { (v.srcObject && v.srcObject.getTracks ? v.srcObject.getTracks() : []).forEach((tr) => tr.stop()); v.srcObject = null; } catch (e) { /* 已關 */ } });
+    const hadTheme = !!$('#modalBody .themepick'); $('#modal').hidden = true; $('#modalBody').innerHTML = ''; modalActs = {}; if (hadTheme) { applyTheme(); renderMap(false); } }
   function modalMsg(title, html) { openModal('<h3>' + title + '</h3><p>' + html + '</p><div class="row end"><button class="btn primary" data-mact="close">好</button></div>'); }
   function askText(title, label, def, cb) {
     openModal('<h3>' + esc(title) + '</h3><label class="lbl">' + esc(label) + '</label><input id="askIn" value="' + esc(def) + '"><div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">確定</button></div>',
@@ -2529,7 +2643,7 @@
       if (th) { th.parentElement.querySelectorAll('.themeopt').forEach((x) => x.classList.toggle('on', x === th)); applyTheme(th.dataset.theme); return; }
       const b = e.target.closest('[data-mact]'); if (!b) return;
       const a = b.dataset.mact;
-      if (a === 'close') closeModal(); else if (modalActs[a]) modalActs[a]();
+      if (a === 'close' && !modalActs.close) closeModal(); else if (modalActs[a]) modalActs[a]();
     });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (S.ui.pick) setPick(null); } });
     // 拖放匯入
@@ -2646,6 +2760,8 @@
         case 'wishRefresh': S.ui.wishCache = null; loadWishList(); break;
         case 'wishRetry': wishRetryModal(+el.dataset.n); break;
         case 'wishUpdate': checkUpdate(true); break;
+        case 'scanPair': closeModal(); scanPairModal(); break;
+        case 'pairOpen': closeModal(); pairModal(); break;
         case 'openWish': closeModal(); S.ui.listSeg = 'wish'; switchTab('list'); break;
         case 'bkEdit': bookingModal(el.dataset.id); break;
         case 'bkOpen': S.ui.listSeg = 'book'; switchTab('list'); setTimeout(() => bookingModal(el.dataset.id), 50); break;
@@ -2723,24 +2839,10 @@
       S.ui.extAdd = true;
       switchTab('add');
       setTimeout(() => { const ai = $('#addInput'); if (ai) { ai.value = txt; handleAddInput(); } }, 50);
-    } else if (params.get('join')) {
-      const id = params.get('join');
-      let cfg = null;
-      try { if (hash.startsWith('#fb=')) cfg = JSON.parse(new TextDecoder().decode(C.b64urlDecode(hash.slice(4)))); } catch (e) { /* ignore */ }
+    } else if (params.get('join') || params.get('pair')) {
+      const link = location.href;
       history.replaceState(null, '', baseUrl());
-      cfg = SY.parseConfig(cfg) || settings().fbConfig;
-      if (!cfg) { modalMsg('無法加入', '連結缺少同步設定。'); return; }
-      try {
-        toast('正在載入共用行程…', 8000);
-        await SY.init(cfg);
-        const remote = C.sanitizeTrip(await SY.fetchOnce(id));
-        remote.id = id; remote.synced = true;
-        if (!settings().fbConfig) settings().fbConfig = cfg;
-        const exist = S.data.trips.findIndex((x) => x.id === id);
-        if (exist >= 0) S.data.trips[exist] = remote; else S.data.trips.push(remote);
-        S.data.current = id; save({ silent: true, fromRemote: true }); watchTrip(remote); renderAll(true);
-        toast('已加入共用行程「' + remote.name + '」');
-      } catch (e) { modalMsg('無法加入共用行程', esc(e.message)); }
+      await joinFromLink(link);
     }
   }
 
