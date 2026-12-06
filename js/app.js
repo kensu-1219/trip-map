@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.29.0';
+  const VERSION = '1.29.1';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2375,9 +2375,13 @@
   const LT_KEY = 'tm_logintest_redirect';
   const isStandalone = () => !!(navigator.standalone || (window.matchMedia && window.matchMedia('(display-mode: standalone)').matches));
   async function loginTestApp() {
-    const cfg = settings().fbConfig; if (!cfg) throw new Error('還沒設定 Firebase');
-    await SY.init(cfg); // 只為了載入 Firebase 程式；登入測試用另一個獨立的 app，不動到原本的同步連線
-    const name = 'trip-logintest';
+    const base = settings().fbConfig; if (!base) throw new Error('還沒設定 Firebase');
+    // 只為了載入 Firebase 程式；登入測試用另一個獨立的 app，不動到原本的同步連線（同步連不上也照測）
+    try { await SY.init(base); } catch (e) { if (!window.firebase) throw e; }
+    // 舊的設定可能沒有 authDomain（匿名同步用不到，Google 登入一定要）：補上 Firebase 預設的 <projectId>.firebaseapp.com
+    const cfg = Object.assign({}, base);
+    if (!cfg.authDomain && cfg.projectId) cfg.authDomain = cfg.projectId + '.firebaseapp.com';
+    const name = 'trip-logintest-' + (cfg.authDomain || 'x');
     return firebase.apps.find((a) => a.name === name) || firebase.initializeApp(cfg, name);
   }
   function loginTestReport(mode, ok, detail) {
