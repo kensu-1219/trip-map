@@ -428,6 +428,18 @@ with sync_playwright() as p:
     got = pd.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
     check('另一台裝置配對後拿到全部同步旅程', sorted(got) == sorted(ids), str(got))
     dev.close()
+    # 設定裡列出這台同步中的旅程，可個別停止同步（可復原）
+    page2.click('#btnSettings'); page2.wait_for_timeout(200)
+    nsync = page2.evaluate("TripApp.S.data.trips.filter(x=>x.synced).length")
+    check('設定列出這台同步中的旅程', page2.locator('#syncList .sync-row').count() == nsync and nsync >= 1, str(nsync))
+    page2.screenshot(path=f'{OUT}/45_sync_list.png')
+    sid = page2.get_attribute('#syncList [data-mact=unsync]', 'data-id')
+    page2.click('#syncList [data-mact=unsync]'); page2.wait_for_timeout(200)
+    check('停止單一旅程同步（其他不變、資料保留）', page2.evaluate(f"(()=>{{const t=TripApp.S.data.trips.find(x=>x.id==='{sid}');return !!t && !t.synced && TripApp.S.data.trips.filter(x=>x.synced).length=={nsync}-1}})()") and page2.locator('#syncList .sync-row').count() == nsync - 1)
+    check('停止後設定視窗還開著', not page2.locator('#modal').is_hidden())
+    page2.click('#toast button'); page2.wait_for_timeout(300)
+    check('按「復原」恢復同步', page2.evaluate(f"TripApp.S.data.trips.find(x=>x.id==='{sid}').synced") and page2.locator('#syncList .sync-row').count() == nsync)
+    page2.click('[data-mact=close]')
     page2.evaluate("TripApp.S.data.settings.fbConfig=null")
     # 許願給 Claude
     page2.click('#tabs button[data-tab=list]'); page2.click('[data-act=listSeg][data-k=wish]'); page2.wait_for_timeout(800)
@@ -834,6 +846,16 @@ with sync_playwright() as p:
     act = vp.evaluate("(()=>{const r=document.querySelector('#tabBody .stop.active');return r? r.querySelector('a').textContent:''})()")
     check('捲動清單 → 地圖突顯同一站', hl != '' and hl == act, f'{act} / {hl}')
     vp.screenshot(path=f'{OUT}/34_list_sync.png')
+    # v1.28.1：捲到下面「未排入」的地點時，地圖不跟著跑
+    vp.evaluate("(()=>{const t=TripApp.trip();window.__bak=JSON.stringify(t.places.map(p=>[p.id,p.day,p.order]));const last=TripApp.C.dayStops(t,t.days);last.forEach(p=>{p.day=0});TripApp.renderAll()})()"); vp.wait_for_timeout(300)
+    un = vp.evaluate("(()=>{const ids=new Set(TripApp.trip().places.filter(p=>!(p.day>0)).map(p=>p.id));return [...document.querySelectorAll('#tabBody .stop[data-id]')].filter(r=>ids.has(r.dataset.id)).length})()")
+    c0 = vp.evaluate("JSON.stringify(TripApp.map.getCenter())") if vp.evaluate("!!TripApp.map") else ''
+    vp.evaluate("(()=>{const b=document.querySelector('#tabBody');b.scrollTop=b.scrollHeight})()"); vp.wait_for_timeout(900)
+    act_un = vp.evaluate("(()=>{const r=document.querySelector('#tabBody .stop.active');if(!r)return false;const p=TripApp.trip().places.find(x=>x.id===r.dataset.id);return !!p && !(p.day>0)})()")
+    c1 = vp.evaluate("JSON.stringify(TripApp.map.getCenter())") if c0 else ''
+    check('行程分頁捲到未排入地點 → 地圖不動、不突顯未排入', un >= 1 and not act_un and c0 == c1, f'未排入 {un} 個；{c0} → {c1}')
+    vp.screenshot(path=f'{OUT}/34b_list_unscheduled.png')
+    vp.evaluate("(()=>{const m=new Map(JSON.parse(window.__bak).map(a=>[a[0],a]));TripApp.trip().places.forEach(p=>{const a=m.get(p.id);if(a){p.day=a[1];p.order=a[2]}});TripApp.renderAll()})()"); vp.wait_for_timeout(300)
     pid = vp.evaluate("TripApp.C.dayStops(TripApp.trip(),1)[0].id")
     nm = vp.evaluate(f"TripApp.trip().places.find(p=>p.id=='{pid}').name")
     vp.evaluate(f"document.querySelector('.leaflet-marker-icon[title=\"{nm}\"]').click()"); vp.wait_for_timeout(900)

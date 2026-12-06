@@ -186,7 +186,7 @@ p.help { padding-left: 0; }
 .modal-card h3::before { content: ""; width: 6px; height: 6px; background: currentColor; flex: none; }
 .modal-card p { line-height: 1.7; }
 
-#toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--top) + 12px); z-index: 1500; pointer-events: none; text-align: left;
+#toast { position: fixed; left: 50%; transform: translateX(-50%); top: calc(var(--top) + 12px); z-index: 2100; pointer-events: none; text-align: left;
   background: var(--pri); color: var(--on-pri); padding: 10px 16px 10px 14px; width: max-content; max-width: min(92vw, 460px); font-size: 14px; line-height: 1.5; border: 1px solid var(--pri); outline: 1px solid var(--line); outline-offset: 3px; display: flex; gap: 10px; align-items: center; }
 #toast::before { content: ""; width: 6px; height: 6px; background: currentColor; flex: none; }
 @media (min-width: 900px) { #toast { left: calc(50% + var(--side) / 2); } }
@@ -916,9 +916,19 @@ html .chip.dchip.on, html[data-style] .chip.dchip.on, html[data-theme] .chip.dch
 html[data-theme="nier"] .wish-item, html[data-theme="nier"] .wish-st { border-radius: 0; }
 .btn.block.list-only { margin: 10px 0 4px; justify-content: center; font-weight: 700; }
 /* 配對其他裝置 */
+.sync-list { display: grid; gap: 6px; margin: 4px 0 2px; }
+.sync-row { display: flex; align-items: center; gap: 10px; padding: 8px 10px; border: 1px solid var(--line); border-radius: var(--r); background: var(--card); }
+.sync-t { flex: 1; min-width: 0; display: flex; flex-direction: column; }
+.sync-t b { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-weight: 600; }
+.sync-t small { color: var(--muted); font-size: 12px; }
+.sync-row .btn { flex: none; white-space: nowrap; }
+.sync-none { margin-top: 8px; }
 .pair-qr { display: grid; place-items: center; margin: 10px auto 8px; padding: 12px; width: 264px; max-width: 100%; background: #fff; border-radius: 14px; box-shadow: inset 0 0 0 1px var(--line); }
 .pair-qr .qr { width: 240px; height: 240px; display: block; }
 .scan-box { position: relative; width: 100%; aspect-ratio: 1; max-height: 52vh; margin: 8px 0; border-radius: 14px; overflow: hidden; background: #111; }
 .scan-box video { width: 100%; height: 100%; object-fit: cover; }
 .scan-box::after { content: ''; position: absolute; inset: 18%; border: 3px solid rgba(255,255,255,.85); border-radius: 12px; box-shadow: 0 0 0 999px rgba(0,0,0,.25); pointer-events: none; }
 html[data-theme="nier"] .pair-qr, html[data-theme="nier"] .scan-box { border-radius: 0; }
+html[data-style="modern"] .sync-row { border: 0; box-shadow: inset 0 0 0 1px var(--hair); border-radius: 14px; }
+html[data-theme="illust"] .sync-row { border: 0; border-radius: 16px; box-shadow: inset 0 0 0 1.5px var(--line), 3px 3px 0 #ecdcbd; }
+html[data-theme="nier"] .sync-row { border-radius: 0; border-color: var(--hair); }

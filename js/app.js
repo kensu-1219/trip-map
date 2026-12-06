@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.27.0';
+  const VERSION = '1.28.1';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -268,7 +268,9 @@
       clearTimeout(tm);
       tm = setTimeout(() => {
         const top = body.getBoundingClientRect().top + 8;
-        const rows = body.querySelectorAll('.stop[data-id]');
+        let rows = [...body.querySelectorAll('.stop[data-id]')];
+        // 行程分頁：只跟著「已排入某天」的地點走；捲到下面未排入的清單時地圖不動
+        if (S.ui.tab === 'plan') { const t = trip(); const dayOf = new Map(t.places.map((p) => [p.id, p.day])); rows = rows.filter((r) => { const d = dayOf.get(r.dataset.id); return d > 0 && d <= t.days; }); }
         let pick = null;
         for (const r of rows) { const b = r.getBoundingClientRect(); if (b.bottom > top + 12) { pick = r; break; } }
         body.querySelectorAll('.stop.active').forEach((r) => r.classList.remove('active'));
@@ -2349,6 +2351,26 @@
       const m = $('#scanMsg'); if (m) m.innerHTML = '<b class="warn">開不了相機（' + esc(e.name === 'NotAllowedError' ? '沒有允許使用相機' : e.message || e.name) + '）。可以改貼連結。</b>';
     }
   }
+  /* ---------- 設定裡的「這台同步中的旅程」：可個別停止同步 ---------- */
+  function syncListHtml() {
+    const on = S.data.trips.filter((x) => x.synced);
+    if (!on.length) return settings().fbConfig ? '<div class="muted small sync-none">這台還沒有旅程開啟同步</div>' : '';
+    return '<label class="lbl">' + I('cloud') + ' 這台同步中的旅程（' + on.length + '）</label><div class="sync-list">' +
+      on.map((x) => '<div class="sync-row"><span class="sync-t"><b>' + esc(x.name) + '</b><small>' + x.places.length + ' 個地點' + (x.id === S.data.current ? ' · 目前這趟' : '') + '</small></span>' +
+        '<button class="btn sm ghost" data-mact="unsync" data-id="' + esc(x.id) + '">停止同步</button></div>').join('') +
+      '</div><div class="muted small">停止後只留在這台，資料不會刪除；其他裝置不再收到這台的修改。</div>';
+  }
+  function refreshSyncList() { const box = $('#syncList'); if (box) box.innerHTML = syncListHtml(); }
+  function stopTripSync(id) {
+    const x = S.data.trips.find((t) => t.id === id); if (!x || !x.synced) return;
+    x.synced = false; clearTimeout(pushT[x.id]); SY.stop(x.id); save({ silent: true }); updateBadge(); renderTripSelect(); refreshSyncList();
+    toast('已停止「' + x.name + '」的同步', 6000, { label: '復原', fn: async () => {
+      if (!S.data.trips.includes(x)) { toast('這趟旅程已刪除，無法恢復同步'); return; }
+      if (!settings().fbConfig) { toast('還沒設定 Firebase，無法恢復同步'); return; }
+      try { await SY.init(settings().fbConfig); x.synced = true; await SY.push(x); watchTrip(x); save({ silent: true }); updateBadge(); renderTripSelect(); refreshSyncList(); toast('已恢復同步'); }
+      catch (e) { x.synced = false; toast('恢復同步失敗：' + e.message); }
+    } });
+  }
   function settingsModal() {
     const s = settings(), t = trip();
     const nPl = t.places.length, nIn = t.places.filter((p) => p.day > 0).length;
@@ -2356,6 +2378,7 @@
       '<div id="sSummary" class="muted" style="font-size:13px;margin:4px 0 -4px">' + (t.days | 0) + ' 天 · ' + nPl + ' 個地點 · 已排入 ' + nIn + ' 個</div>' +
       '<button class="opt-row" data-act="openWish" style="margin-top:10px"><span class="opt-ic">' + I('wish') + '</span><span class="opt-t"><b>許願給 Claude</b><small>想改什麼直接寫，自動修改上線</small></span><span class="opt-go">' + I('next') + '</span></button>' +
       '<div class="row gap" style="margin-top:8px"><button class="btn grow" data-act="scanPair">' + I('camera') + ' 掃描配對 QR code</button>' + (s.fbConfig ? '<button class="btn grow" data-act="pairOpen">' + I('cloud') + ' 配對其他裝置</button>' : '') + '</div>' +
+      '<div id="syncList">' + syncListHtml() + '</div>' +
       '<label class="lbl">旅程名稱</label><div class="row gap"><input id="sName" value="' + esc(t.name) + '" class="grow"></div>' +
       '<label class="lbl">' + I('theme') + ' 這趟旅程的主題風格（點一下預覽）</label>' + themePicker(t.theme || 'auto') +
       '<label class="lbl">' + I('money') + ' 花費幣別（顯示用，例如 ¥、JPY、NT$）</label><input id="sCur" value="' + esc(t.currency || '') + '" maxlength="5" placeholder="¥" style="width:120px">' +
@@ -2373,6 +2396,7 @@
       '<div class="muted small">版本 ' + VERSION + ' · <a href="https://github.com/kensu-1219/trip-map/blob/main/CHANGELOG.md" target="_blank" rel="noopener">更新紀錄</a> · 資料存在這台裝置的瀏覽器' + (t.synced ? '＋Firebase' : '') + '</div>' +
       '<div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">儲存</button></div>', {
       update: () => checkUpdate(true),
+      unsync: (b) => b && stopTripSync(b.dataset.id),
       testKey: async () => {
         const k = C.cleanKey($('#sKey').value); $('#sKey').value = k; const m = $('#keyMsg');
         if (!k) { m.textContent = '請先貼上金鑰'; return; }
@@ -2643,7 +2667,7 @@
       if (th) { th.parentElement.querySelectorAll('.themeopt').forEach((x) => x.classList.toggle('on', x === th)); applyTheme(th.dataset.theme); return; }
       const b = e.target.closest('[data-mact]'); if (!b) return;
       const a = b.dataset.mact;
-      if (a === 'close' && !modalActs.close) closeModal(); else if (modalActs[a]) modalActs[a]();
+      if (a === 'close' && !modalActs.close) closeModal(); else if (modalActs[a]) modalActs[a](b);
     });
     document.addEventListener('keydown', (e) => { if (e.key === 'Escape') { if (!$('#modal').hidden) closeModal(); else if (S.ui.pick) setPick(null); } });
     // 拖放匯入
