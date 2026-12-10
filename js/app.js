@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.31.1';
+  const VERSION = '1.32.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2330,6 +2330,11 @@
       h += '<label class="lbl">只在雲端、不在這台（' + hidden.length + '）</label><div class="sync-list">' + hidden.map((d) =>
         '<div class="sync-row"><span class="sync-t"><b>' + esc(d.name || '（沒有名稱）') + '</b><small>' + (d.isOwner ? '我的' : esc(d.ownerEmail) + ' 分享') + '</small></span><button class="btn sm" data-mact="fetch" data-id="' + esc(d.id) + '">下載到這台</button></div>').join('') + '</div>';
     }
+    const unsent = S.data.trips.filter((t) => !t.acct && !t.synced && (t.places.length || t.flights || t.base));
+    if (unsent.length) {
+      h += '<label class="lbl">只在這台、還沒備份（' + unsent.length + '）</label><div class="sync-list">' + unsent.map((t) =>
+        '<div class="sync-row"><span class="sync-t"><b>' + esc(t.name || '（沒有名稱）') + '</b><small>' + t.places.length + ' 個地點 · 其他裝置看不到</small></span><button class="btn sm primary" data-mact="backup" data-id="' + esc(t.id) + '">備份到帳號</button></div>').join('') + '</div>';
+    }
     h += '<label class="check"><input type="checkbox" id="acctAuto"' + (acctSettings().auto ? ' checked' : '') + '> 新旅程自動備份到帳號</label>';
     return h;
   }
@@ -2341,6 +2346,7 @@
       logout: () => acctLogoutModal(),
       accept: (b) => acctAccept(b.dataset.id),
       decline: (b) => acctDecline(b.dataset.id),
+      backup: async (b) => { const t = S.data.trips.find((x) => x.id === b.dataset.id); if (!t) return; if (await acctUpload(t)) toast('已備份「' + (t.name || '旅程') + '」，其他裝置會看到', 4000); refreshAcctBox(); },
       fetch: (b) => { delete acctHidden()[b.dataset.id]; acctRefetch(); },
     };
   }
