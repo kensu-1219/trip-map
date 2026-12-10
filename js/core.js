@@ -258,7 +258,7 @@
   const CAT_COLOR = {
     food: '#c4583c', cafe: '#b07a3a', bar: '#8e4a7a', station: '#3c5a86', airport: '#4a7fa3', hotel: '#2f2c25',
     shopping: '#c2902f', market: '#cf6e2e', museum: '#6d5a8e', temple: '#b3412f', castle: '#7a5a3c', park: '#5f7f3a',
-    beach: '#2f8a8a', view: '#3f6e78', theme: '#c0507a', zoo: '#8a6a3b', onsen: '#a3524a', landmark: '#5b6e8a', other: '#7a7563',
+    beach: '#2f8a8a', view: '#3f6e78', theme: '#c0507a', zoo: '#8a6a3b', onsen: '#a3524a', landmark: '#5b6e8a', parking: '#4d5560', other: '#7a7563',
   };
   const CATS = {
     food: { label: '餐廳', emoji: '🍜' }, cafe: { label: '咖啡甜點', emoji: '☕' }, bar: { label: '酒吧夜生活', emoji: '🍸' },
@@ -267,10 +267,11 @@
     temple: { label: '寺廟神社', emoji: '⛩️' }, castle: { label: '城堡古蹟', emoji: '🏯' }, park: { label: '公園自然', emoji: '🌳' },
     beach: { label: '海灘', emoji: '🏖️' }, view: { label: '展望夜景', emoji: '🗼' }, theme: { label: '樂園', emoji: '🎡' },
     zoo: { label: '動物園水族館', emoji: '🐾' }, onsen: { label: '溫泉', emoji: '♨️' }, landmark: { label: '地標景點', emoji: '📍' },
-    other: { label: '其他', emoji: '📌' },
+    parking: { label: '停車場', emoji: '🅿️' }, other: { label: '其他', emoji: '📌' },
   };
   const CAT_RULES = [
     ['airport', /機場|空港|airport/i],
+    ['parking', /停車場|停車|駐車場|駐車|コインパーキング|parking|car ?park/i],
     ['hotel', /飯店|酒店|旅館|旅店|民宿|ホテル|旅籠|hotel|hostel|\binn\b|resort|ryokan|住宿/i],
     ['theme', /樂園|楽園|遊樂|游樂|disney|universal|usj|legoland|theme ?park|ジブリパーク/i],
     ['zoo', /動物園|水族館|aquarium|\bzoo\b|safari/i],
@@ -295,7 +296,7 @@
     return 'other';
   }
   const GTYPE = [
-    [/airport/, 'airport'], [/lodging|hotel|hostel|motel|resort|bed_and_breakfast/, 'hotel'],
+    [/airport/, 'airport'], [/parking/, 'parking'], [/lodging|hotel|hostel|motel|resort|bed_and_breakfast/, 'hotel'],
     [/amusement_park|theme_park|water_park/, 'theme'], [/zoo|aquarium/, 'zoo'], [/museum|art_gallery|cultural_center/, 'museum'],
     [/castle|historical/, 'castle'], [/place_of_worship|temple|church|mosque|synagogue|shrine/, 'temple'],
     [/spa|hot_spring|sauna/, 'onsen'], [/beach/, 'beach'], [/observation_deck|scenic/, 'view'],

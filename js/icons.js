@@ -60,6 +60,7 @@
     c_park: '<path d="M12 21v-6.5"/><path d="M12 3L6 12h3l-3.5 4.5h13L15 12h3z"/>',
     c_beach: '<g transform="translate(0.78 0.19)"><path d="M3 20c1.5 1.3 3 1.3 4.5 0s3-1.3 4.5 0 3 1.3 4.5 0 3-1.3 4.5 0"/><path d="M12.5 16.5L9 6"/><path d="M3.5 8.5a8 8 0 0 1 13-3.5z"/></g>',
     c_view: '<g transform="translate(0.15 0.29)"><path d="M12 2.5v3M9 21l1.8-15.5h2.4L15 21M8 21h8M10.2 11h3.6M9.6 15.5h4.8"/><path d="M5 8.5a7.5 7.5 0 0 1 3-3.5M19 8.5a7.5 7.5 0 0 0-3-3.5"/></g>',
+    c_parking: '<rect x="4" y="4" width="16" height="16" rx="3"/><path d="M9.5 17v-10h3.2a3 3 0 010 6H9.5"/>',
     c_landmark: '<g transform="translate(1.84 0.45)"><path d="M5.5 21V3.5"/><path d="M5.5 4.5h12l-2.5 4 2.5 4h-12"/><path d="M3 21h6"/></g>',
     c_theme: '<g transform="translate(0.15 0.31)"><circle cx="12" cy="10" r="7"/><path d="M12 3v14M5 10h14M7 5l10 10M17 5L7 15"/><path d="M8 21l4-4 4 4z"/></g>',
     c_zoo: '<g transform="translate(-0.53 0.6)"><circle cx="7" cy="9" r="1.9"/><circle cx="11" cy="5.8" r="1.9"/><circle cx="15.5" cy="6.5" r="1.9"/><circle cx="18.5" cy="10.5" r="1.9"/><path d="M12.5 11c-2.6 0-5.5 3.4-5.5 6.3 0 1.9 1.5 2.7 3 2.2 1.5-.4 2.8-.4 4.2.1 1.6.5 3-.4 3-2.2 0-3-2.6-6.4-4.7-6.4z"/></g>',
