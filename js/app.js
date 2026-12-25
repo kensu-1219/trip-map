@@ -21,7 +21,7 @@
   };
 
   /** 只存在這台的旗標（sanitizeTrip 不認得）：同步方式、同步基準 */
-  function carryFlags(s, t) { s.synced = !!t.synced; if (t.acct) s.acct = true; if (t.localOnly) s.localOnly = true; if (typeof t.syncBase === 'number') s.syncBase = t.syncBase; return s; }
+  function carryFlags(s, t) { s.synced = !!t.synced; if (t.acct) s.acct = true; if (t.localOnly) s.localOnly = true; if (typeof t.syncBase === 'number') s.syncBase = t.syncBase; else if (s.synced || s.acct) s.syncBase = -1; /* 舊版存的：不知道根據雲端哪一版，內容不同就另存副本 */ return s; }
   function loadData() {
     const d = LS.get(STORE_KEY, null);
     let data = { trips: [], current: '', settings: { gkey: '', fbConfig: null, tiles: 'auto' }, flags: {} };
@@ -41,7 +41,7 @@
     if (!opts || !opts.silent) t.updatedAt = Math.max(Date.now(), (t.updatedAt || 0) + 1); // 同行者時鐘比較快時，這台的修改仍算比較新
     clearTimeout(saveT);
     saveT = setTimeout(() => {
-      if (!LS.set(STORE_KEY, S.data)) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000);
+      if (!LS.set(STORE_KEY, S.data)) { try { localStorage.removeItem('tripmap.hist'); } catch (e) { /* 照樣再試 */ } if (!LS.set(STORE_KEY, S.data)) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000); } // 空間不夠：先犧牲版本紀錄，行程優先
     }, 200);
     if (!opts || (!opts.fromRemote && !opts.localOnly)) {
       if (!opts || !opts.silent) histTick(t);
@@ -2060,7 +2060,7 @@
       import: () => { closeModal(); $('#fileInput').click(); },
       hist: () => histModal(),
       enableSync: async () => {
-        try { await SY.init(fb); t.synced = true; t.syncBase = -1; watchTrip(t); save({ silent: true }); updateBadge(); shareModal(); toast('已開啟同步'); } // syncBase -1：雲端已有不同內容時不蓋掉，另存副本
+        try { await SY.init(fb); t.synced = true; if (typeof t.syncBase !== 'number') t.syncBase = -1; watchTrip(t); save({ silent: true }); updateBadge(); shareModal(); toast('已開啟同步'); } // syncBase -1：雲端已有不同內容時不蓋掉，另存副本
         catch (e) { modalMsg('同步失敗', esc(e.message) + '<br>請檢查 Firebase 設定與 README 的安全規則步驟。'); }
       },
       disableSync: () => { t.synced = false; SY.stop(t.id); save({ silent: true }); updateBadge(); shareModal(); },
@@ -2127,39 +2127,43 @@
    * - 這台有沒推上去的修改（updatedAt > syncBase）才推；推的時候用交易確認雲端還是 syncBase 那一版。
    * - 打開後還沒收到伺服器確認的最新版之前，不推。
    * - 雲端在我們之後被別人改過、這台也改過 → 不互相蓋掉：雲端那份留著，這台的另存「衝突副本」。 */
-  const G = { seen: new Set(), remote: {}, timer: {}, wait: new Set() };
-  const baseOf = (t) => (t.syncBase == null ? (t.updatedAt || 0) : t.syncBase); // 舊資料沒有 syncBase：當作已同步
+  const G = { seen: new Set(), remote: {}, timer: {}, inflight: {}, pushed: {} };
+  const baseOf = (t) => (typeof t.syncBase === 'number' ? t.syncBase : -1); // 不知道根據哪一版：當作未知，內容不同就另存副本
   const dirty = (t) => (t.updatedAt || 0) > baseOf(t);
   const kindOf = (t) => (t.acct ? 'acct' : t.synced ? 'link' : '');
   function markSynced(t, at) { t.syncBase = at || 0; G.remote[t.id] = at || 0; G.seen.add(t.id); }
   function pushSoon(t, force) {
     if (!kindOf(t)) return;
-    if (!G.seen.has(t.id)) { G.wait.add(t.id); return; } // 等雲端最新版到了再說
+    if (!G.seen.has(t.id)) return; // 等雲端最新版到了（reconcile 會再叫一次）
     if (!force && !dirty(t)) return;
     if (G.timer[t.id]) return; // 已排隊：到時推的是當下最新內容
     G.timer[t.id] = setTimeout(async () => {
       delete G.timer[t.id];
       const kind = kindOf(t);
       if (!kind || !S.data.trips.includes(t) || (kind === 'acct' && !A.user)) return;
+      if (G.inflight[t.id] != null) { pushSoon(t, force); return; } // 上一次還沒推完：一次只推一個
       const expected = G.remote[t.id] || 0, at = t.updatedAt || 0;
+      G.inflight[t.id] = at;
       try {
         const r = kind === 'link' ? (await SY.init(settings().fbConfig), await SY.pushIf(cloudCopy(t), expected)) : await TA().pushIf(cloudCopy(t), expected);
         if (r.ok) {
-          markSynced(t, at); if (kind === 'acct') A.remoteAt[t.id] = at;
+          G.pushed[t.id] = at; markSynced(t, at); if (kind === 'acct') A.remoteAt[t.id] = at;
           save({ silent: true, localOnly: true });
           if (t.id === S.data.current) setBadge(kind === 'acct' ? '已備份' : '已同步', 'ok');
           if (dirty(t)) pushSoon(t); // 推的時候又改了
         } else reconcile(t, r.remote, r.updatedAt, false); // 別人先改了：照衝突規則處理
       } catch (e) { if (t.id === S.data.current) setBadge(kind === 'acct' ? '未備份' : '未同步', 'warn'); }
+      finally { delete G.inflight[t.id]; }
     }, 1200);
   }
   /** 收到雲端的版本（remote＝行程物件或 null，R＝雲端 updatedAt） */
   function reconcile(t, remote, R, fromCache) {
     R = R || 0;
-    if (fromCache) { if (remote && R > (t.updatedAt || 0) && !dirty(t)) applyRemote(t, remote, R); return; }
-    G.seen.add(t.id); G.remote[t.id] = R; G.wait.delete(t.id);
+    if (fromCache) { if (remote && R > (t.updatedAt || 0) && !dirty(t)) applyRemote(t, remote, R, true); return; }
+    G.seen.add(t.id); G.remote[t.id] = R;
     if (!remote) { pushSoon(t, true); return; } // 雲端沒有這趟：用這台的補上去
-    if (R === (t.updatedAt || 0)) { markSynced(t, R); return; } // 就是這台這一版（自己剛推的）
+    // 就是這台推的那一版（回音可能比推送結果先到）：不算別人改的
+    if (R === (t.updatedAt || 0) || R === G.inflight[t.id] || R === G.pushed[t.id]) { t.syncBase = R; if (dirty(t)) pushSoon(t); return; }
     const base = baseOf(t);
     if (R === base) { if (dirty(t)) pushSoon(t); return; }
     if (R > base) {
@@ -2168,20 +2172,26 @@
     }
     pushSoon(t, true); // 雲端那份時間比這台記得的還舊（舊版 App 推上去的）：用這台的修正回來
   }
-  function applyRemote(t, remote, R) {
+  function applyRemote(t, remote, R, cacheOnly) {
     let s; try { s = C.sanitizeTrip(remote); } catch (e) { return; }
-    histAdd(t, '收到同行者更新前');
+    histAdd(t, '收到同行者更新前', true);
     const keep = { id: t.id, synced: t.synced, acct: t.acct, theme: t.theme || 'auto', lastBackup: t.lastBackup };
     Object.keys(t).forEach((k) => { if (!(k in s)) delete t[k]; });
     Object.assign(t, s, keep); if (!keep.synced) delete t.synced; if (!keep.acct) delete t.acct; if (!keep.lastBackup) delete t.lastBackup;
-    t.updatedAt = R; markSynced(t, R); if (t.acct) A.remoteAt[t.id] = R;
+    t.updatedAt = R; if (cacheOnly) t.syncBase = R; else markSynced(t, R); if (t.acct) A.remoteAt[t.id] = R;
     save({ silent: true, fromRemote: true });
     if (t.id === S.data.current) { renderAll(); toast('同行者更新了行程'); } else renderTripSelect();
   }
+  /** 兩份行程的內容一不一樣（只比使用者排的東西，不比照片、營業時間這類各台自己查的） */
+  function sameTrip(a, b) {
+    const pick = (x) => { const t = C.sanitizeTrip(JSON.parse(JSON.stringify(x))); const nm = (p) => (p ? p.name : '');
+      return JSON.stringify([t.name, t.days, t.startDate, t.dayStart, t.currency, nm(t.base), Object.keys(t.dayBase || {}).sort().map((k) => k + nm(t.dayBase[k])), nm(t.arrive), nm(t.depart), t.arriveTime, t.departTime,
+        t.places.map((p) => [p.id, p.name, p.day, p.order, p.locked, p.fixTime, p.note, p.cat, p.stay, p.url]).sort(), t.legModes, t.bookings, t.expenses, t.checklist, t.members]); };
+    return pick(a) === pick(b);
+  }
   /** 兩邊都改過：雲端那份當正本，這台的另存一份，不再互相蓋掉 */
   function conflict(t, remote, R) {
-    const norm = (x) => { const c = Object.assign({}, x); ['updatedAt', 'theme', 'lastBackup', 'syncBase', 'synced', 'acct', 'localOnly', 'id'].forEach((k) => delete c[k]); return JSON.stringify(c); };
-    try { if (norm(cloudCopy(t)) === norm(C.sanitizeTrip(remote))) { t.updatedAt = R; markSynced(t, R); save({ silent: true, localOnly: true }); return; } } catch (e) { /* 照衝突處理 */ }
+    try { if (sameTrip(t, remote)) { t.updatedAt = R; markSynced(t, R); save({ silent: true, localOnly: true }); return; } } catch (e) { /* 照衝突處理 */ }
     const d = new Date(), p2 = (n) => String(n).padStart(2, '0');
     const copy = C.sanitizeTrip(JSON.parse(JSON.stringify(cloudCopy(t))));
     copy.id = C.uid(); copy.name = t.name + '（衝突副本 ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + '）';
@@ -2193,24 +2203,34 @@
   }
 
   /* ---------- 版本紀錄：每趟在這台留最近 10 個版本，可以一鍵回去 ---------- */
-  const HIST_KEY = 'tripmap.hist', HIST_MAX = 10, HIST_BYTES = 2500000;
+  const HIST_KEY = 'tripmap.hist', HIST_MAX = 10, HIST_PIN = 5, HIST_BYTES = 1000000; // iPhone 的 localStorage 約 5MB（UTF-16 約 250 萬字），行程本身優先
   const histAll = () => { const h = LS.get(HIST_KEY, null); return h && typeof h === 'object' ? h : {}; };
   const lastHistAt = {};
-  function histAdd(t, why) {
+  const PINNED = ['衝突時這台的版本', '回到舊版前'];
+  /** burst：同行者連續更新時（上一版也是 2 分鐘內收到的更新）只留第一版，好版本不會被一連串更新擠掉 */
+  function histAdd(t, why, burst) {
     try {
-      const h = histAll(), list = Array.isArray(h[t.id]) ? h[t.id] : [];
+      const h = histAll();
+      Object.keys(h).forEach((id) => { if (!S.data.trips.some((x) => x.id === id)) delete h[id]; }); // 刪掉的旅程不留
+      const list = Array.isArray(h[t.id]) ? h[t.id] : [];
       const json = JSON.stringify(cloudCopy(t));
       if (list.length && list[0].json === json) return;
+      if (burst && list.length && list[0].why === why && Date.now() - list[0].at < 120000) return;
       list.unshift({ at: Date.now(), why, name: t.name, n: t.places.length, json });
-      h[t.id] = list.slice(0, HIST_MAX);
-      // 太大就從最舊的開始丟（所有旅程一起算）
+      // 一般版本留 10 個；衝突與還原前的版本另外留 5 個，不會被一連串更新擠掉
+      const pin = list.filter((v) => PINNED.includes(v.why)).slice(0, HIST_PIN), norm = list.filter((v) => !PINNED.includes(v.why)).slice(0, HIST_MAX);
+      h[t.id] = pin.concat(norm).sort((a, b) => b.at - a.at);
+      // 太大就從最舊的開始丟（所有旅程一起算，每趟至少留最新一版）
+      const mainLen = (localStorage.getItem(STORE_KEY) || '').length;
+      const cap = Math.max(200000, Math.min(HIST_BYTES, 2200000 - mainLen));
       let size = JSON.stringify(h).length;
-      while (size > HIST_BYTES) {
+      while (size > cap) {
         let oldest = null;
         Object.keys(h).forEach((id) => { const l = h[id]; if (l.length > 1 && (!oldest || l[l.length - 1].at < h[oldest][h[oldest].length - 1].at)) oldest = id; });
         if (!oldest) break; h[oldest].pop(); size = JSON.stringify(h).length;
       }
-      LS.set(HIST_KEY, h); lastHistAt[t.id] = Date.now();
+      if (size > cap) return; // 單一版本就太大：不記
+      if (LS.set(HIST_KEY, h)) lastHistAt[t.id] = Date.now();
     } catch (e) { /* 存不下就算了，不影響行程 */ }
   }
   /** 這台修改：最多每 20 分鐘記一版 */
@@ -2350,7 +2370,7 @@
     const reId = () => { t.id = C.uid(); if (wasCur) S.data.current = t.id; };
     if (A.docs[t.id]) { // 雲端已經有我的這一趟（例如本機旗標掉了）：直接接回去，不覆蓋雲端
       if (wasSynced) { t.synced = false; clearTimeout(pushT[t.id]); SY.stop(t.id); }
-      t.acct = true; delete t.localOnly; delete acctHidden()[t.id]; save({ silent: true }); renderTripSelect(); updateBadge(); return true;
+      t.acct = true; t.syncBase = -1; delete t.localOnly; delete acctHidden()[t.id]; save({ silent: true }); renderTripSelect(); updateBadge(); return true; // -1：內容不同就另存副本，不蓋雲端
     }
     if (wasSynced) { t.synced = false; clearTimeout(pushT[t.id]); SY.stop(t.id); }
     if (!TA().ops.validId(t.id)) reId(); // 舊資料可能有大寫代碼
@@ -2743,7 +2763,7 @@
         if (exist >= 0 && S.data.trips[exist].acct) { got.push(S.data.trips[exist]); continue; } // 這趟已用帳號同步：每趟只走一種
         // 這台的版本比較新（例如離線時改過）：保留這台的，再推上去
         if (exist >= 0 && (S.data.trips[exist].updatedAt || 0) > (remote.updatedAt || 0)) {
-          const mineT = S.data.trips[exist]; mineT.synced = true; mineT.syncBase = -1; // 不直接蓋掉雲端：內容不同就另存副本
+          const mineT = S.data.trips[exist]; mineT.synced = true; if (typeof mineT.syncBase !== 'number') mineT.syncBase = -1; // 不直接蓋掉雲端：內容不同就另存副本
           watchTrip(mineT); got.push(mineT); continue;
         }
         remote.theme = exist >= 0 ? (S.data.trips[exist].theme || 'auto') : 'auto'; // 不沿用對方的主題配色
@@ -2784,7 +2804,7 @@
       all: async () => {
         try {
           await SY.init(fb);
-          for (const x of off) { x.synced = true; x.syncBase = -1; watchTrip(x); }
+          for (const x of off) { x.synced = true; if (typeof x.syncBase !== 'number') x.syncBase = -1; watchTrip(x); }
           save({ silent: true }); updateBadge(); toast('已開啟 ' + off.length + ' 趟旅程的同步'); pairModal();
         } catch (e) { modalMsg('同步失敗', esc(e.message)); }
       },
@@ -2837,7 +2857,7 @@
     toast('已停止「' + x.name + '」的同步', 6000, { label: '復原', fn: async () => {
       if (!S.data.trips.includes(x)) { toast('這趟旅程已刪除，無法恢復同步'); return; }
       if (!settings().fbConfig) { toast('還沒設定 Firebase，無法恢復同步'); return; }
-      try { await SY.init(settings().fbConfig); x.synced = true; x.syncBase = -1; watchTrip(x); save({ silent: true }); updateBadge(); renderTripSelect(); refreshSyncList(); toast('已恢復同步'); }
+      try { await SY.init(settings().fbConfig); x.synced = true; if (typeof x.syncBase !== 'number') x.syncBase = -1; watchTrip(x); save({ silent: true }); updateBadge(); renderTripSelect(); refreshSyncList(); toast('已恢復同步'); }
       catch (e) { x.synced = false; toast('恢復同步失敗：' + e.message); }
     } });
   }
