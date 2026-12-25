@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.35.0';
+  const VERSION = '1.36.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -770,7 +770,7 @@
   const fixOf = (p) => p.fixTime || '';
   function stopRow(t, p, unassigned, i, n, tm) {
     const reorder = S.ui.reorder && !unassigned;
-    const drag = !unassigned; // 隨時都能按住左邊的把手拖曳排序
+    const drag = reorder; // 只有按「排序」進入排序模式才能拖曳，平常捲動時不會誤拖到行程（12/25 Ken）
     const hrs = C.hoursFor(p, dayISO(t, p.day));
     const warn = tm && hrs ? C.hoursWarning(hrs, tm.arrive, tm.depart) : null;
     return '<div class="stop' + (drag ? ' can-drag' : '') + '" data-id="' + p.id + '">' +
