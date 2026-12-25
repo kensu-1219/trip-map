@@ -185,6 +185,22 @@
     const u = need();
     await col().doc(trip.id).update(ops.content(dataStr(trip), trip.updatedAt || now(), u.uid, ts()));
   }
+  /** 只在雲端還是 expected（這台上次看到的版本時間）時才推送；別人先改過就不寫，回傳雲端現在的版本 */
+  async function pushIf(trip, expected) {
+    const u = need();
+    const ref = col().doc(trip.id), body = ops.content(dataStr(trip), trip.updatedAt || now(), u.uid, ts());
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw new Error('找不到這趟旅程（可能已被刪除）');
+      const d = snap.data();
+      if ((d.updatedAt || 0) !== (expected || 0)) {
+        let remote = null; try { remote = JSON.parse(d.data); } catch (e) { /* 壞掉當作沒有 */ }
+        return { ok: false, remote, updatedAt: d.updatedAt || 0 };
+      }
+      tx.update(ref, body);
+      return { ok: true };
+    });
+  }
   /** 成員名單的修改用交易：以伺服器上最新的名單為準 */
   async function txMembers(id, build) {
     const u = need();
@@ -217,7 +233,7 @@
   function watchMine(cb, onErr) {
     const u = need();
     if (subs.mine) subs.mine();
-    subs.mine = col().where('memberUids', 'array-contains', u.uid).limit(100).onSnapshot((qs) => {
+    subs.mine = col().where('memberUids', 'array-contains', u.uid).limit(100).onSnapshot({ includeMetadataChanges: true }, (qs) => { // 要收到「快取 → 伺服器確認」那一次，才知道這台看到的是不是最新
       cb(qs.docs.map((s) => ({ id: s.id, doc: s.data(), pending: s.metadata.hasPendingWrites })), qs.metadata.fromCache);
     }, (e) => onErr && onErr(e));
   }
@@ -232,7 +248,7 @@
 
   root.TripAuth = {
     ops, BUILTIN, allowed, init, user, signIn, signOut, onUser,
-    create, push, invite, cancelInvite, removeMember, join, leave, remove, fetchOne,
+    create, push, pushIf, invite, cancelInvite, removeMember, join, leave, remove, fetchOne,
     watchMine, watchInvites, stopAll,
     get loaded() { return isReady; },
   };

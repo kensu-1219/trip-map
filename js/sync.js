@@ -58,14 +58,33 @@
     });
   }
 
+  /** 只在雲端還是 expected（這台上次看到的版本時間）時才寫入；別人先改過就不寫，回傳雲端現在的版本。
+   *  防止一台很久沒收到更新的裝置，把舊行程整份蓋掉別人的修改。 */
+  async function pushIf(trip, expected) {
+    if (!db) throw new Error('同步尚未連線');
+    const ref = db.collection('trips').doc(trip.id);
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      const cur = snap.exists ? (snap.data().updatedAt || 0) : 0;
+      if (cur !== (expected || 0)) {
+        let remote = null; try { remote = snap.exists ? JSON.parse(snap.data().data) : null; } catch (e) { /* 壞掉當作沒有 */ }
+        return { ok: false, remote, updatedAt: cur };
+      }
+      tx.set(ref, { data: JSON.stringify(trip), updatedAt: trip.updatedAt, by: auth.currentUser ? auth.currentUser.uid : '' });
+      return { ok: true };
+    });
+  }
+
+  /** onRemote(行程或 null（雲端沒有）, updatedAt, { fromCache }) */
   function watch(tripId, onRemote, onError) {
     if (!db) return;
     if (unsub[tripId]) unsub[tripId]();
-    unsub[tripId] = db.collection('trips').doc(tripId).onSnapshot((snap) => {
+    unsub[tripId] = db.collection('trips').doc(tripId).onSnapshot({ includeMetadataChanges: true }, (snap) => {
       if (snap.metadata.hasPendingWrites) return;
       const d = snap.data();
-      if (!d) return;
-      try { onRemote(JSON.parse(d.data), d.updatedAt); } catch (e) { onError && onError(e); }
+      const meta = { fromCache: snap.metadata.fromCache };
+      if (!d) { onRemote(null, 0, meta); return; }
+      try { onRemote(JSON.parse(d.data), d.updatedAt, meta); } catch (e) { onError && onError(e); }
     }, (err) => onError && onError(err));
   }
 
@@ -78,5 +97,5 @@
 
   function stop(tripId) { if (unsub[tripId]) { unsub[tripId](); delete unsub[tripId]; } }
 
-  window.TripSync = { parseConfig, init, push, watch, fetchOnce, stop, get connected() { return !!db; } };
+  window.TripSync = { parseConfig, init, push, pushIf, watch, fetchOnce, stop, get connected() { return !!db; } };
 })();
