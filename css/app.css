@@ -949,3 +949,7 @@ html[data-style="modern"] .sync-row.pending { box-shadow: inset 0 0 0 1px var(--
 .sync-row .sync-t { overflow: hidden; }
 .sync-row .sync-t b, .sync-row .sync-t small { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .sync-list { grid-template-columns: minmax(0, 1fr); }
+
+/* 衝突副本：常駐提醒（只在這台，不會同步） */
+.copybar { position: sticky; top: 0; z-index: 3; align-items: center; margin-top: 0; }
+.copybar button { flex: none; white-space: nowrap; font-weight: 600; text-decoration: underline; min-height: 32px; }

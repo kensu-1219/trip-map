@@ -58,25 +58,46 @@
     });
   }
 
+  /** rev：版本碼，或「雲端這份是不是我根據的那一版」的判斷函式（舊版 App 推的沒有版本碼，要看內容） */
+  const sameRev = (remote, rev) => (typeof rev === 'function' ? rev(remote) : (remote.rev || '') === (rev || ''));
+  /** 只在雲端還是「expected 時間＋rev 版本碼」那一版時才寫入（expected=0：雲端要真的沒有）；不是就不寫，回傳雲端現在的版本。
+   *  防止一台很久沒收到更新的裝置，把舊行程整份蓋掉別人的修改。 */
+  async function pushIf(trip, expected, rev) {
+    if (!db) throw new Error('同步尚未連線');
+    const ref = db.collection('trips').doc(trip.id);
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (snap.exists) {
+        const cur = snap.data().updatedAt || 1;
+        let remote = null; try { remote = JSON.parse(snap.data().data); } catch (e) { /* 讀不出來：回報給 App，不覆蓋 */ }
+        if (!remote || cur !== expected || !sameRev(remote, rev)) return { ok: false, remote, updatedAt: cur };
+      } else if (expected) return { ok: false, remote: null, updatedAt: 0 };
+      tx.set(ref, { data: JSON.stringify(trip), updatedAt: trip.updatedAt, by: auth.currentUser ? auth.currentUser.uid : '' });
+      return { ok: true };
+    });
+  }
+
+  /** onRemote(行程或 null（雲端沒有）, updatedAt, { fromCache }) */
   function watch(tripId, onRemote, onError) {
     if (!db) return;
     if (unsub[tripId]) unsub[tripId]();
-    unsub[tripId] = db.collection('trips').doc(tripId).onSnapshot((snap) => {
+    unsub[tripId] = db.collection('trips').doc(tripId).onSnapshot({ includeMetadataChanges: true }, (snap) => {
       if (snap.metadata.hasPendingWrites) return;
       const d = snap.data();
-      if (!d) return;
-      try { onRemote(JSON.parse(d.data), d.updatedAt); } catch (e) { onError && onError(e); }
+      const meta = { fromCache: snap.metadata.fromCache };
+      if (!d) { onRemote(null, 0, meta); return; }
+      try { onRemote(JSON.parse(d.data), d.updatedAt, meta); } catch (e) { onError && onError(e); }
     }, (err) => onError && onError(err));
   }
 
   async function fetchOnce(tripId) {
     if (!db) throw new Error('同步尚未連線');
-    const snap = await db.collection('trips').doc(tripId).get();
+    const snap = await db.collection('trips').doc(tripId).get({ source: 'server' }); // 加入時一定要看伺服器現況，不用快取
     if (!snap.exists) throw new Error('找不到這個共用行程（可能已刪除或 Firebase 設定不同）');
     return JSON.parse(snap.data().data);
   }
 
   function stop(tripId) { if (unsub[tripId]) { unsub[tripId](); delete unsub[tripId]; } }
 
-  window.TripSync = { parseConfig, init, push, watch, fetchOnce, stop, get connected() { return !!db; } };
+  window.TripSync = { parseConfig, init, push, pushIf, watch, fetchOnce, stop, get connected() { return !!db; } };
 })();

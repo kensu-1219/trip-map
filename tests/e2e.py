@@ -398,8 +398,11 @@ with sync_playwright() as p:
     check('設定裡有「檢查更新並重新整理」', page2.locator('[data-mact=update]').count() == 1)
     page2.click('[data-mact=close]')
     # 配對其他裝置（Firebase 用記憶體假資料代替）
-    FAKE_SY = """(()=>{const S=window.TripSync;window.__fb=window.__fb||{};S.init=async()=>{};S.push=async(t)=>{window.__fb[t.id]=JSON.parse(JSON.stringify(t))};
-      S.fetchOnce=async(id)=>{if(!window.__fb[id])throw new Error('not found');return JSON.parse(JSON.stringify(window.__fb[id]))};S.watch=()=>{};S.stop=()=>{};})()"""
+    FAKE_SY = """(()=>{const S=window.TripSync;window.__fb=window.__fb||{};window.__w=window.__w||{};const cl=(o)=>JSON.parse(JSON.stringify(o));S.init=async()=>{};
+      const fire=(id)=>setTimeout(()=>{const cb=window.__w[id];if(!cb)return;const r=window.__fb[id];cb(r?cl(r):null,r?r.updatedAt||0:0,{fromCache:false})},0);
+      window.__fire=fire;S.push=async(t)=>{window.__fb[t.id]=cl(t);fire(t.id)};
+      S.pushIf=async(t,exp)=>{window.__pushes=(window.__pushes||0)+1;const r=window.__fb[t.id];const cur=r?r.updatedAt||0:0;if(cur!==(exp||0))return{ok:false,remote:r?cl(r):null,updatedAt:cur};window.__fb[t.id]=cl(t);fire(t.id);return{ok:true}};
+      S.fetchOnce=async(id)=>{if(!window.__fb[id])throw new Error('not found');return cl(window.__fb[id])};S.watch=(id,cb)=>{window.__w[id]=cb;fire(id)};S.stop=(id)=>{delete window.__w[id]};})()"""
     page2.evaluate(FAKE_SY)
     page2.evaluate("(()=>{TripApp.S.data.settings.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};TripApp.trip().synced=false;TripApp.trip().theme='neon';TripApp.renderAll()})()")
     page2.click('#btnSettings'); page2.wait_for_timeout(200)
@@ -424,7 +427,7 @@ with sync_playwright() as p:
     # 只換主題：不推給同行者、不更新時間
     page2.evaluate("window.__photos=TripApp.S.data.settings.photos;TripApp.S.data.settings.photos=false")  # 關掉照片查詢（它查到照片會自己存檔推送）
     page2.wait_for_timeout(4000)  # 先讓前面排隊中的照片查詢與推送送完
-    page2.evaluate("(()=>{const s=TripApp.trip();s.synced=true;window.__pushes=0;const p=TripSync.push;TripSync.push=async(t)=>{window.__pushes++;return p(t)};window.__ua=s.updatedAt})()")  # 關掉照片查詢，避免它自己存檔推送干擾
+    page2.evaluate("(()=>{const s=TripApp.trip();window.__pushes=0;window.__ua=s.updatedAt})()")  # 關掉照片查詢，避免它自己存檔推送干擾
     page2.click('#btnSettings'); page2.wait_for_timeout(200); page2.click('.themeopt[data-theme=washi]'); page2.click('[data-mact=ok]'); page2.wait_for_timeout(1800)
     check('只換主題：存在本機、不推送、不更新時間', page2.evaluate("TripApp.trip().theme")=='washi' and page2.evaluate("window.__pushes")==0 and page2.evaluate("TripApp.trip().updatedAt===window.__ua"), str(page2.evaluate("[window.__pushes,TripApp.trip().theme]")))
     page2.evaluate("TripApp.S.data.settings.photos=window.__photos")
@@ -432,7 +435,6 @@ with sync_playwright() as p:
     dev = br.new_context(viewport={'width': 393, 'height': 852}); dev.route('**/*', handle); pd = dev.new_page()
     pd.goto(BASE); pd.wait_for_timeout(1500)
     pd.evaluate(FAKE_SY); pd.evaluate(f"window.__fb={fbdata}")
-    pd.evaluate("TripSync.watch=(id,cb)=>{window.__w=window.__w||{};window.__w[id]=cb}")
     pd.click('#btnSettings'); pd.click('[data-act=scanPair]'); pd.wait_for_selector('#pairTxt')
     pd.fill('#pairTxt', qr_text); pd.click('[data-mact=paste]'); pd.wait_for_timeout(1500)
     got = pd.evaluate("TripApp.S.data.trips.filter(x=>x.synced).map(x=>x.id)")
@@ -581,8 +583,9 @@ with sync_playwright() as p:
     page2.click('[data-mact=ok]'); page2.wait_for_timeout(500)
     after3 = page2.evaluate("TripApp.C.dayStops(TripApp.trip(),3).map(p=>p.id)")
     check('勾選後：小樽運河移到第 3 天最後、取消勾的回到未排入', after3[-1] == oid and (not before3 or (before3[0] not in after3 and page2.evaluate(f"TripApp.trip().places.find(p=>p.id=='{before3[0]}').day") == 0)), str(after3))
-    check('不用進「調整順序」也有拖曳把手', page2.locator('.day[data-day="3"] .stop.can-drag .grip').count() == len(after3))
-    page2.evaluate("TripApp.S.ui.dayFilter=3; TripApp.renderAll()"); page2.wait_for_timeout(400)
+    check('平常沒有拖曳把手（不會滑行程時誤拖）', page2.locator('.day .stop .grip').count() == 0)
+    page2.evaluate("TripApp.S.ui.dayFilter=3; TripApp.S.ui.reorder=true; TripApp.renderAll()"); page2.wait_for_timeout(400)
+    check('按「排序」後才有拖曳把手', page2.locator('.day[data-day="3"] .stop.can-drag .grip').count() == len(after3))
     page2.evaluate("document.querySelector('.day[data-day=\"3\"] .stop.can-drag').scrollIntoView({block:'center'})"); page2.wait_for_timeout(200)
     gr = page2.locator('.day[data-day="3"] .stop.can-drag .grip')
     b0 = gr.nth(0).bounding_box(); b1 = gr.nth(1).bounding_box()
@@ -591,8 +594,8 @@ with sync_playwright() as p:
     for k in range(1, 11): page2.mouse.move(b0['x'] + 8, b0['y'] + 10 + (b1['y'] - b0['y'] + 14) * k / 10); page2.wait_for_timeout(16)
     page2.mouse.up(); page2.wait_for_timeout(300)
     o1 = page2.evaluate("TripApp.C.dayStops(TripApp.trip(),3).map(p=>p.id)")
-    check('直接按住把手拖曳就能調整前後', o1[:2] == [o0[1], o0[0]], str(o0[:2]) + '→' + str(o1[:2]))
-    page2.evaluate("TripApp.S.ui.dayFilter=0; TripApp.renderAll()")
+    check('排序模式：按住把手拖曳就能調整前後', o1[:2] == [o0[1], o0[0]], str(o0[:2]) + '→' + str(o1[:2]))
+    page2.evaluate("TripApp.S.ui.dayFilter=0; TripApp.S.ui.reorder=false; TripApp.renderAll()")
     # 地點分頁：每個地點顯示在第幾天、可改
     page2.click('#tabs button[data-tab=places]'); page2.wait_for_timeout(300)
     grp_txt = page2.evaluate(f"(()=>{{let e=document.querySelector('#tabBody .stop[data-id=\"{oid}\"]');while(e&&!e.classList.contains('pl-group'))e=e.previousElementSibling;return e?e.textContent:''}})()")
@@ -995,13 +998,14 @@ with sync_playwright() as p:
           signOut:async()=>{mineCb=invCb=null;st.user=null;sv()},
           create:async(t)=>{const u=need();window.__FA.creates++;if(st.docs[t.id])throw perm();st.docs[t.id]=O.create(JSON.stringify(t),t.updatedAt,u.uid,u.email,Date.now());sv();fire()},
           push:async(t)=>{const u=need();const d=st.docs[t.id];if(!d||!d.memberUids.includes(u.uid))throw perm();window.__FA.pushes++;Object.assign(d,O.content(JSON.stringify(t),t.updatedAt,u.uid,Date.now()));sv();fire()},
+          pushIf:async(t,exp)=>{const u=need();const d=st.docs[t.id];if(!d||!d.memberUids.includes(u.uid))throw perm();if((d.updatedAt||0)!==(exp||0))return{ok:false,remote:JSON.parse(d.data),updatedAt:d.updatedAt||0};window.__FA.pushes++;Object.assign(d,O.content(JSON.stringify(t),t.updatedAt,u.uid,Date.now()));sv();fire();return{ok:true}},
           invite:(id,e)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.invite(d,e)}),
           cancelInvite:(id,e)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.cancelInvite(d,e)}),
           removeMember:(id,x)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.removeMember(d,x)}),
           join:(id)=>tx(id,(d,u)=>{if(!d.memberEmails.includes(u.email))throw perm();return O.join(d,u.uid,u.email)}),
           leave:(id)=>tx(id,(d,u)=>O.leave(d,u.uid,u.email)),
           remove:async(id)=>{const u=need();if(!st.docs[id]||st.docs[id].owner!==u.uid)throw perm();delete st.docs[id];sv();fire()},
-          fetchOne:async(id)=>clone(st.docs[id]),
+          fetchOne:async(id)=>{if(!st.docs[id])throw perm();return clone(st.docs[id])},
           watchMine:(cb)=>{mineCb=cb;fire()}, watchInvites:(cb)=>{invCb=cb;fire()}, stopAll:()=>{mineCb=invCb=null}};
       }
       let v; Object.defineProperty(window,'TripAuth',{configurable:true,get(){return v},set(x){v=wrap(x)}});
@@ -1125,6 +1129,111 @@ with sync_playwright() as p:
     check('邀請連結：沒有設定的新手機也能登入（設定從連結帶來）', fp.evaluate("!!(TripApp.S.data.settings.acct&&TripApp.S.data.settings.acct.cfg&&TripApp.S.data.settings.acct.cfg.projectId==='fake-proj')") and '?' not in fp.url)
     fp.screenshot(path=f'{OUT}/56_acct_invite_link.png')
     fctx.close()
+
+    # 16) 同步保護：很久沒收到更新的裝置不會把舊行程整份蓋掉；兩邊都改過另存衝突副本；版本紀錄
+    GUARD_SY = """(()=>{const S=window.TripSync;window.__fb={};window.__w={};const cl=(o)=>JSON.parse(JSON.stringify(o));window.__pushes=0;
+      S.init=async()=>{};S.push=async(t)=>{throw new Error('不該直接 push')};
+      S.pushIf=async(t,exp)=>{window.__pushes++;const r=window.__fb[t.id];const cur=r?r.updatedAt||0:0;if(cur!==(exp||0))return{ok:false,remote:r?cl(r):null,updatedAt:cur};window.__fb[t.id]=cl(t);return{ok:true}};
+      window.__deliver=(id,fromCache)=>{const cb=window.__w[id];const r=window.__fb[id];cb(r?cl(r):null,r?r.updatedAt||0:0,{fromCache:!!fromCache})};
+      S.fetchOnce=async(id)=>cl(window.__fb[id]);S.watch=(id,cb)=>{window.__w[id]=cb};S.stop=(id)=>{delete window.__w[id]};})()"""
+    gctx = br.new_context(viewport={'width': 393, 'height': 852}, locale='zh-TW'); gctx.route('**/*', handle)
+    gp = gctx.new_page(); gerr = []
+    gp.on('pageerror', lambda e: gerr.append(str(e)))
+    gp.goto(BASE); gp.wait_for_selector('.welcome'); gp.click('[data-act=sample]'); gp.wait_for_timeout(1500)
+    gp.evaluate(GUARD_SY)
+    gp.evaluate("(()=>{const s=TripApp.S.data.settings;s.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};s.photos=false})()")
+    gp.wait_for_timeout(1500)
+    tid = gp.evaluate("TripApp.trip().id")
+    # 情境：這台是舊的（基準 = 雲端 v1），雲端已被女朋友改成 v2；這台還沒收到就先動了一下
+    gp.evaluate(f"""(()=>{{const t=TripApp.trip();const v1=JSON.parse(JSON.stringify(t));v1.updatedAt=Date.now()-86400000;v1.theme='auto';
+      Object.assign(t,{{updatedAt:v1.updatedAt,syncBase:v1.updatedAt,synced:true}});
+      const v2=JSON.parse(JSON.stringify(v1));v2.name='女朋友排好的版本';v2.places=v2.places.slice(0,3);v2.updatedAt=Date.now()-3600000;window.__fb['{tid}']=v2;
+      TripApp.save({{silent:true,localOnly:true}});}})()"""); gp.wait_for_timeout(500)
+    gp.reload(); gp.wait_for_selector('#tabBody'); gp.evaluate(GUARD_SY)
+    # reload 清掉了假資料：重新放雲端 v2，重新接上監聽
+    gp.evaluate(f"""(()=>{{const t=TripApp.trip();const v2=JSON.parse(JSON.stringify(t));v2.name='女朋友排好的版本';v2.places=v2.places.slice(0,3);v2.updatedAt=Date.now()-3600000;v2.theme='auto';window.__fb['{tid}']=v2;
+      TripApp.watchTrip(t)}})()""")
+    n_local = gp.evaluate("TripApp.trip().places.length")
+    gp.click('#btnSettings'); gp.fill('#sName', '舊裝置改的名字'); gp.click('[data-mact=ok]'); gp.wait_for_timeout(2000)
+    check('同步保護：還沒收到雲端最新版之前，這台的修改不推送', gp.evaluate("window.__pushes") == 0 and gp.evaluate(f"window.__fb['{tid}'].name") == '女朋友排好的版本')
+    gp.evaluate(f"window.__deliver('{tid}', true)"); gp.wait_for_timeout(300)  # 先收到快取：不做決定
+    check('同步保護：只收到快取不推、不蓋', gp.evaluate("window.__pushes") == 0 and gp.evaluate("TripApp.trip().name") == '舊裝置改的名字')
+    gp.evaluate(f"window.__deliver('{tid}', false)"); gp.wait_for_timeout(600)
+    st = gp.evaluate(f"""(()=>{{const ts=TripApp.S.data.trips;const main=ts.find(x=>x.id==='{tid}');const cp=ts.find(x=>x.name.startsWith('舊裝置改的名字（衝突副本'));
+      return {{main:main.name,mainN:main.places.length,copy:!!cp,copyN:cp&&cp.places.length,copySynced:cp&&(cp.synced||cp.acct),cloud:window.__fb['{tid}'].name,pushes:window.__pushes}}}})()""")
+    check('同步保護：兩邊都改過 → 雲端那份留著、這台改的另存衝突副本', st['main'] == '女朋友排好的版本' and st['cloud'] == '女朋友排好的版本' and st['copy'] and st['copyN'] == n_local and not st['copySynced'] and st['pushes'] == 0, str(st))
+    gp.screenshot(path=f'{OUT}/60_conflict_toast.png')
+    gp.click('#modalBody [data-mact=ok]'); gp.wait_for_timeout(200)  # 衝突提醒要按「知道了」才關
+    # 之後正常修改：推得上去
+    gp.click('#btnSettings'); gp.fill('#sName', '台中跨年'); gp.click('[data-mact=ok]'); gp.wait_for_timeout(2000)
+    check('同步保護：收到最新版之後正常修改會推上去', gp.evaluate(f"window.__fb['{tid}'].name") == '台中跨年' and gp.evaluate("window.__pushes") == 1)
+    # 推送時雲端剛好被別人改過（交易檢查）→ 不蓋掉，另存副本
+    gp.evaluate(f"(()=>{{const r=window.__fb['{tid}'];r.name='她剛改的';r.updatedAt=Date.now()+1000}})()")
+    gp.click('#btnSettings'); gp.fill('#sName', '我同時改的'); gp.click('[data-mact=ok]'); gp.wait_for_timeout(2000)
+    st = gp.evaluate(f"[TripApp.trip().name, window.__fb['{tid}'].name, TripApp.S.data.trips.some(x=>x.name.startsWith('我同時改的（衝突副本'))]")
+    check('同步保護：推送瞬間雲端被別人改過 → 不蓋掉，這台的另存副本', st == ['她剛改的', '她剛改的', True], str(st))
+    gp.click('#modalBody [data-mact=ok]'); gp.wait_for_timeout(200)
+    # 只是自動存檔（例如查到照片）：不推送
+    gp.evaluate("window.__pushes=0;TripApp.trip().places[0].photoTry=Date.now();TripApp.save({silent:true})"); gp.wait_for_timeout(1800)
+    check('同步保護：自動存檔不推送（不會用舊時間蓋掉雲端）', gp.evaluate("window.__pushes") == 0)
+    # 收到別人的更新 → 版本紀錄有更新前的那版，可以一鍵回去
+    gp.evaluate(f"(()=>{{const r=window.__fb['{tid}'];r.name='再被改一次';r.places=r.places.slice(0,1);r.updatedAt=Date.now()+5000;window.__deliver('{tid}',false)}})()"); gp.wait_for_timeout(500)
+    check('收到同行者更新：內容換成雲端的', gp.evaluate("TripApp.trip().name") == '再被改一次' and gp.evaluate("TripApp.trip().places.length") == 1)
+    gp.click('#btnShare'); gp.wait_for_selector('[data-mact=hist]'); gp.click('[data-mact=hist]'); gp.wait_for_selector('[data-mact=r0]')
+    hist_txt = gp.locator('#modalBody').inner_text()
+    hl = gp.evaluate(f"JSON.parse(localStorage.getItem('tripmap.hist'))['{tid}'].map(v=>[v.why,v.name])")
+    check('版本紀錄：有「收到同行者更新前」與「衝突時這台的版本」（連續更新只記第一版，好版本不會被擠掉）', any(w == '收到同行者更新前' for w, _ in hl) and any(w == '衝突時這台的版本' for w, _ in hl) and '收到同行者更新前' in hist_txt, str(hl))
+    gp.screenshot(path=f'{OUT}/61_history.png')
+    ri = next(i for i, (w, _) in enumerate(hl) if w == '收到同行者更新前'); want = hl[ri][1]
+    gp.click(f'[data-mact=r{ri}]'); gp.wait_for_selector('#modalBody [data-mact=ok]'); gp.click('#modalBody [data-mact=ok]'); gp.wait_for_timeout(2000)
+    check('回到舊版：內容回來、推給大家', gp.evaluate("TripApp.trip().name") == want and gp.evaluate(f"window.__fb['{tid}'].name") == want, str(gp.evaluate(f"[TripApp.trip().name, window.__fb['{tid}'].name]")) + ' want ' + want)
+    # 開啟同步時雲端已有不同內容 → 不蓋掉；內容相同 → 不多一份
+    other = gp.evaluate("(()=>{const ts=TripApp.S.data.trips;return ts.find(x=>x.name.startsWith('舊裝置改的名字（衝突副本')).id})()")
+    gp.evaluate(f"""(()=>{{const t=TripApp.S.data.trips.find(x=>x.id==='{other}');const r=JSON.parse(JSON.stringify(t));r.name='雲端另一個版本';r.updatedAt=Date.now()-5000;r.theme='auto';window.__fb['{other}']=r;
+      TripApp.S.data.current='{other}';TripApp.renderAll()}})()"""); gp.wait_for_timeout(300)
+    ntr = gp.evaluate("TripApp.S.data.trips.length")
+    gp.click('#btnShare'); gp.wait_for_selector('[data-mact=enableSync]'); gp.click('[data-mact=enableSync]'); gp.wait_for_timeout(300)
+    gp.evaluate(f"window.__deliver('{other}', false)"); gp.wait_for_timeout(300)
+    gp.click('#modal [data-mact=close]'); gp.wait_for_timeout(500)  # 分享視窗關掉才合併
+    check('開啟同步時雲端已有不同內容 → 雲端那份不被蓋掉，這台的另存副本', gp.evaluate(f"window.__fb['{other}'].name") == '雲端另一個版本' and gp.evaluate("TripApp.S.data.trips.length") == ntr + 1)
+    gp.evaluate("(document.querySelector('#modal [data-mact=ok]')||document.body).click()")
+    check('同步保護：沒有 JavaScript 錯誤', not gerr, '; '.join(gerr[:3]))
+    gctx.close()
+
+    # 16b) 舊版存的旅程（沒有 syncBase）＋推送回音比結果先到
+    g2 = br.new_context(viewport={'width': 393, 'height': 852}, locale='zh-TW'); g2.route('**/*', handle)
+    gq = g2.new_page(); g2err = []
+    gq.on('pageerror', lambda e: g2err.append(str(e)))
+    gq.goto(BASE); gq.wait_for_selector('.welcome'); gq.click('[data-act=sample]'); gq.wait_for_timeout(1500)
+    gq.evaluate("(()=>{const s=TripApp.S.data.settings;s.fbConfig={apiKey:'AIzaFAKE',projectId:'fake-proj',appId:'1:2:web:3'};s.photos=false})()")
+    qid = gq.evaluate("TripApp.trip().id")
+    # 存成舊版格式：synced、沒有 syncBase，時間是昨天
+    gq.evaluate("(()=>{const t=TripApp.trip();t.synced=true;delete t.syncBase;t.updatedAt=Date.now()-86400000;const d=JSON.parse(JSON.stringify(TripApp.S.data));d.trips.forEach(x=>{if(x.id===t.id)delete x.syncBase});localStorage.setItem('tripmap.v1',JSON.stringify(d))})()")
+    gq.reload(); gq.wait_for_selector('#tabBody'); gq.evaluate(GUARD_SY)
+    check('舊版存的同步旅程：載入後基準設成「未知」', gq.evaluate("TripApp.trip().syncBase") == -1)
+    # 雲端是女朋友排好的新版；這台（舊的）一打開就被自動存檔動到
+    gq.evaluate(f"""(()=>{{const t=TripApp.trip();const v=JSON.parse(JSON.stringify(t));v.name='女朋友的新版';v.places=v.places.slice(0,4);v.updatedAt=Date.now()-3600000;v.theme='auto';delete v.syncBase;delete v.synced;window.__fb['{qid}']=v;
+      TripApp.watchTrip(t);TripApp.save()}})()"""); gq.wait_for_timeout(1500)
+    gq.evaluate(f"window.__deliver('{qid}', false)"); gq.wait_for_timeout(1800)
+    st = gq.evaluate(f"[TripApp.trip().name, window.__fb['{qid}'].name, window.__pushes, TripApp.S.data.trips.filter(x=>x.name.includes('衝突副本')).length]")
+    check('舊版存的旅程在舊裝置上：不會蓋掉雲端的新版（這台的另存副本）', st[0] == '女朋友的新版' and st[1] == '女朋友的新版' and st[2] == 0 and st[3] == 1, str(st))
+    gq.click('#modalBody [data-mact=ok]'); gq.wait_for_timeout(200)
+    # 舊版存的、其實跟雲端一樣：不多一份
+    gq.evaluate("(()=>{const ts=TripApp.S.data.trips;TripApp.S.data.trips=ts.filter(x=>!x.name.includes('衝突副本'));const t=TripApp.trip();t.syncBase=-1;t.updatedAt=Date.now()-7200000;})()")
+    gq.evaluate(f"(()=>{{const v=JSON.parse(JSON.stringify(TripApp.trip()));v.updatedAt=Date.now()-3600000;v.places.forEach(p=>{{p.photoTry=Date.now()}});delete v.syncBase;delete v.synced;window.__fb['{qid}']=v;window.__deliver('{qid}',false)}})()"); gq.wait_for_timeout(800)
+    check('舊版存的旅程跟雲端內容一樣（只差照片查詢這類）：不另存副本', gq.evaluate("TripApp.S.data.trips.filter(x=>x.name.includes('衝突副本')).length") == 0 and gq.evaluate(f"TripApp.trip().syncBase===window.__fb['{qid}'].updatedAt"))
+    # 推送回音比推送結果先到、而且這期間又改了一次：不算衝突
+    gq.evaluate("""(()=>{const S=window.TripSync,orig=S.pushIf;S.pushIf=async(t,exp)=>{const r=await orig(t,exp);if(r.ok){window.__deliver(t.id,false);await new Promise(z=>setTimeout(z,50))}return r}})()""")
+    gq.click('#btnSettings'); gq.fill('#sName', '改名一'); gq.click('[data-mact=ok]'); gq.wait_for_timeout(1300)
+    gq.click('#btnSettings'); gq.fill('#sName', '改名二'); gq.click('[data-mact=ok]'); gq.wait_for_timeout(3500)
+    st = gq.evaluate(f"[TripApp.trip().name, window.__fb['{qid}'].name, TripApp.S.data.trips.filter(x=>x.name.includes('衝突副本')).length]")
+    check('自己推送的回音先到：不會多出衝突副本、最後一次修改有推上去', st == ['改名二', '改名二', 0], str(st))
+    check('舊版旅程與回音：沒有 JavaScript 錯誤', not g2err, '; '.join(g2err[:3]))
+    g2.close()
+
+    # 17) 同步不蓋掉別人的修改：真正的 sync.js／auth.js 跑在假的 Firestore 上（多台裝置、兩個分頁）
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import sync_cases
+    sync_cases.run(br, BASE, check, OUT)
 
     # 14) 桌機版面
     dctx = br.new_context(viewport={'width': 1366, 'height': 800}, locale='zh-TW')

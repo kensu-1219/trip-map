@@ -178,12 +178,29 @@
   async function create(trip) {
     const u = need();
     if (!ops.validId(trip.id)) throw new Error('旅程代碼格式不對');
-    await col().doc(trip.id).set(ops.create(dataStr(trip), trip.updatedAt || now(), u.uid, u.email, ts()));
+    // 用交易送：斷線時會直接失敗，不會像一般寫入那樣排隊、很久以後才蓋上去
+    const body = ops.create(dataStr(trip), trip.updatedAt || now(), u.uid, u.email, ts());
+    await db.runTransaction(async (tx) => { tx.set(col().doc(trip.id), body); });
   }
   /** 推送內容（成員都可以）。updatedAt 照本機的寫（跟 App 記的一致；規則容許比伺服器快 10 分鐘） */
   async function push(trip) {
     const u = need();
     await col().doc(trip.id).update(ops.content(dataStr(trip), trip.updatedAt || now(), u.uid, ts()));
+  }
+  /** 只在雲端還是「expected 時間＋rev 版本碼」那一版時才推送；不是就不寫，回傳雲端現在的版本 */
+  async function pushIf(trip, expected, rev) {
+    const u = need();
+    const ref = col().doc(trip.id), body = ops.content(dataStr(trip), trip.updatedAt || now(), u.uid, ts());
+    return db.runTransaction(async (tx) => {
+      const snap = await tx.get(ref);
+      if (!snap.exists) throw new Error('找不到這趟旅程（可能已被刪除）');
+      const d = snap.data();
+      const cur = d.updatedAt || 1;
+      let remote = null; try { remote = JSON.parse(d.data); } catch (e) { /* 讀不出來：回報給 App，不覆蓋 */ }
+      if (!remote || cur !== expected || !(typeof rev === 'function' ? rev(remote) : (remote.rev || '') === (rev || ''))) return { ok: false, remote, updatedAt: cur };
+      tx.update(ref, body);
+      return { ok: true };
+    });
   }
   /** 成員名單的修改用交易：以伺服器上最新的名單為準 */
   async function txMembers(id, build) {
@@ -205,7 +222,7 @@
   async function remove(id) { need(); await col().doc(id).delete(); }
   async function fetchOne(id) {
     need();
-    const snap = await col().doc(id).get();
+    const snap = await col().doc(id).get({ source: 'server' });
     if (!snap.exists) throw new Error('找不到這趟旅程');
     return snap.data();
   }
@@ -217,7 +234,7 @@
   function watchMine(cb, onErr) {
     const u = need();
     if (subs.mine) subs.mine();
-    subs.mine = col().where('memberUids', 'array-contains', u.uid).limit(100).onSnapshot((qs) => {
+    subs.mine = col().where('memberUids', 'array-contains', u.uid).limit(100).onSnapshot({ includeMetadataChanges: true }, (qs) => { // 要收到「快取 → 伺服器確認」那一次，才知道這台看到的是不是最新
       cb(qs.docs.map((s) => ({ id: s.id, doc: s.data(), pending: s.metadata.hasPendingWrites })), qs.metadata.fromCache);
     }, (e) => onErr && onErr(e));
   }
@@ -232,7 +249,7 @@
 
   root.TripAuth = {
     ops, BUILTIN, allowed, init, user, signIn, signOut, onUser,
-    create, push, invite, cancelInvite, removeMember, join, leave, remove, fetchOne,
+    create, push, pushIf, invite, cancelInvite, removeMember, join, leave, remove, fetchOne,
     watchMine, watchInvites, stopAll,
     get loaded() { return isReady; },
   };
