@@ -62,6 +62,11 @@
       if ((d.memberUids || []).length >= MAX_PEOPLE) throw new Error('這趟旅程已經滿 ' + MAX_PEOPLE + ' 人');
       return { members: Object.assign({}, d.members, { [uid]: email }), memberUids: (d.memberUids || []).concat([uid]) };
     },
+    /** 邀請預覽（tripInvites）：只有名稱、邀請人、還沒加入的 email。沒有人待加入就回傳 null */
+    preview(d, ts) {
+      const s = ops.summary('', d, d.owner, d.ownerEmail);
+      return s.pending.length ? { owner: d.owner, ownerEmail: d.ownerEmail, name: s.name, emails: s.pending, savedAt: ts } : null;
+    },
     /** 成員退出／受邀者婉拒：只移除自己 */
     leave(d, uid, email) {
       if (uid === d.owner) throw new Error('擁有者不能退出，只能刪除');
@@ -173,14 +178,26 @@
   };
   const now = () => Date.now();
 
-  /** 上傳一趟新的到帳號。代碼已被別人用掉時規則會拒絕（permission-denied）。
-   *  呼叫前要先確定雲端沒有我自己的同一趟（App 用 watchMine 的清單判斷），否則 set 會蓋掉雲端版本。 */
+  /** 上傳一趟新的到帳號。雲端已經有我的這一趟 → 不寫，回傳 { ok: false, remote, updatedAt }。
+   *  代碼已被別人用掉時規則會拒絕（permission-denied）。 */
   async function create(trip) {
     const u = need();
     if (!ops.validId(trip.id)) throw new Error('旅程代碼格式不對');
     // 用交易送：斷線時會直接失敗，不會像一般寫入那樣排隊、很久以後才蓋上去
     const body = ops.create(dataStr(trip), trip.updatedAt || now(), u.uid, u.email, ts());
-    await db.runTransaction(async (tx) => { tx.set(col().doc(trip.id), body); });
+    const ref = col().doc(trip.id);
+    try {
+      return await db.runTransaction(async (tx) => {
+        const snap = await tx.get(ref); // 查和寫在同一筆交易：兩台同時上傳也只有一台寫得進去
+        if (snap.exists) { let remote = null; try { remote = JSON.parse(snap.data().data); } catch (e) { /* 讀不出來：不覆蓋 */ } return { ok: false, remote, updatedAt: snap.data().updatedAt || 1 }; }
+        tx.set(ref, body); return { ok: true };
+      });
+    } catch (e) {
+      if (!e || e.code !== 'permission-denied') throw e;
+      // 新規則還沒發布時，雲端沒有的旅程連查都不行 → 照舊寫法。新規則下走到這裡代表是別人的，規則照樣會擋
+      await db.runTransaction(async (tx) => { tx.set(ref, body); });
+      return { ok: true };
+    }
   }
   /** 推送內容（成員都可以）。updatedAt 照本機的寫（跟 App 記的一致；規則容許比伺服器快 10 分鐘） */
   async function push(trip) {
@@ -211,15 +228,28 @@
       if (!snap.exists) throw new Error('找不到這趟旅程（可能已被刪除）');
       const patch = build(snap.data(), u);
       if (patch) tx.update(ref, patch);
-      return !!patch;
+      return patch ? Object.assign({}, snap.data(), patch) : null;
     });
   }
-  const invite = (id, email) => txMembers(id, (d) => ops.invite(d, email));
-  const cancelInvite = (id, email) => txMembers(id, (d) => ops.cancelInvite(d, email));
+  const inv = () => db.collection('tripInvites');
+  /** 擁有者：讓邀請預覽跟成員名單一致。規則還沒發布時會被拒絕，下次開 App 再補 */
+  const shown = {};
+  async function putPreview(id, d) {
+    const p = ops.preview(d, ts()), key = JSON.stringify(p && [p.name, p.emails]);
+    if (shown[id] === key) return;
+    shown[id] = key;
+    try { if (p) await inv().doc(id).set(p); else await inv().doc(id).delete(); } catch (e) { /* 沒有預覽可刪，或規則還沒發布 */ }
+  }
+  const invite = async (id, email) => { const d = await txMembers(id, (x) => ops.invite(x, email)); if (d) { delete shown[id]; await putPreview(id, d); } return !!d; };
+  const cancelInvite = async (id, email) => { const d = await txMembers(id, (x) => ops.cancelInvite(x, email)); if (d) { delete shown[id]; await putPreview(id, d); } return !!d; };
   const removeMember = (id, uid) => txMembers(id, (d) => ops.removeMember(d, uid));
-  const join = (id) => txMembers(id, (d, u) => ops.join(d, u.uid, u.email));
+  /** 受邀者讀不到旅程內容，所以加入和婉拒都直接寫，不先讀 */
+  const FV = () => root.firebase.firestore.FieldValue;
+  const clearMine = (id, u) => inv().doc(id).update({ emails: FV().arrayRemove(u.email) }).catch(() => {}); // 清不掉只是多顯示一次，加入時規則會再擋
+  async function join(id) { const u = need(); await col().doc(id).update({ memberUids: FV().arrayUnion(u.uid), ['members.' + u.uid]: u.email }); await clearMine(id, u); }
+  async function decline(id) { const u = need(); await col().doc(id).update({ memberEmails: FV().arrayRemove(u.email) }); await clearMine(id, u); }
   const leave = (id) => txMembers(id, (d, u) => ops.leave(d, u.uid, u.email));
-  async function remove(id) { need(); await col().doc(id).delete(); }
+  async function remove(id) { need(); await inv().doc(id).delete().catch(() => {}); await col().doc(id).delete(); }
   async function fetchOne(id) {
     need();
     const snap = await col().doc(id).get({ source: 'server' });
@@ -236,20 +266,28 @@
     if (subs.mine) subs.mine();
     subs.mine = col().where('memberUids', 'array-contains', u.uid).limit(100).onSnapshot({ includeMetadataChanges: true }, (qs) => { // 要收到「快取 → 伺服器確認」那一次，才知道這台看到的是不是最新
       cb(qs.docs.map((s) => ({ id: s.id, doc: s.data(), pending: s.metadata.hasPendingWrites })), qs.metadata.fromCache);
+      // 自己的旅程有人待加入：補上預覽（以前就送出的邀請、改過旅程名稱、別台改過名單）
+      if (!qs.metadata.fromCache) qs.docs.forEach((s) => { const d = s.data(); if (d.owner === u.uid && !s.metadata.hasPendingWrites && (shown[s.id] || ops.preview(d, 0))) putPreview(s.id, d); });
     }, (e) => onErr && onErr(e));
   }
-  /** 別人邀請我的（email 在名單、還沒加入）：cb(list) */
+  /** 別人邀請我的（還沒加入）：cb(list)，每筆 { id, name, ownerEmail } */
   function watchInvites(cb, onErr) {
     const u = need();
     if (subs.inv) subs.inv();
-    subs.inv = col().where('memberEmails', 'array-contains', u.email).limit(100).onSnapshot((qs) => {
-      cb(qs.docs.map((s) => ({ id: s.id, doc: s.data() })).filter((x) => !(x.doc.memberUids || []).includes(u.uid)));
-    }, (e) => onErr && onErr(e));
+    const row = (id, d) => ({ id, name: d.name || '', ownerEmail: d.ownerEmail || '' });
+    subs.inv = inv().where('emails', 'array-contains', u.email).limit(100).onSnapshot((qs) => {
+      cb(qs.docs.map((s) => row(s.id, s.data())));
+    }, () => { // 新規則還沒發布：照舊從旅程名單找
+      if (!user() || user().uid !== u.uid) return;
+      subs.inv = col().where('memberEmails', 'array-contains', u.email).limit(100).onSnapshot((qs) => {
+        cb(qs.docs.filter((s) => !(s.data().memberUids || []).includes(u.uid)).map((s) => row(s.id, ops.summary(s.id, s.data(), u.uid, u.email))));
+      }, (e) => onErr && onErr(e));
+    });
   }
 
   root.TripAuth = {
     ops, BUILTIN, allowed, init, user, signIn, signOut, onUser,
-    create, push, pushIf, invite, cancelInvite, removeMember, join, leave, remove, fetchOne,
+    create, push, pushIf, invite, cancelInvite, removeMember, join, decline, leave, remove, fetchOne,
     watchMine, watchInvites, stopAll,
     get loaded() { return isReady; },
   };
