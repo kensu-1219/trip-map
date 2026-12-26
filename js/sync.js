@@ -58,18 +58,18 @@
     });
   }
 
-  /** 只在雲端還是 expected（這台上次看到的版本時間）時才寫入；別人先改過就不寫，回傳雲端現在的版本。
+  /** 只在雲端還是「expected 時間＋rev 版本碼」那一版時才寫入（expected=0：雲端要真的沒有）；不是就不寫，回傳雲端現在的版本。
    *  防止一台很久沒收到更新的裝置，把舊行程整份蓋掉別人的修改。 */
-  async function pushIf(trip, expected) {
+  async function pushIf(trip, expected, rev) {
     if (!db) throw new Error('同步尚未連線');
     const ref = db.collection('trips').doc(trip.id);
     return db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
-      const cur = snap.exists ? (snap.data().updatedAt || 0) : 0;
-      if (cur !== (expected || 0)) {
-        let remote = null; try { remote = snap.exists ? JSON.parse(snap.data().data) : null; } catch (e) { /* 壞掉當作沒有 */ }
-        return { ok: false, remote, updatedAt: cur };
-      }
+      if (snap.exists) {
+        const cur = snap.data().updatedAt || 1;
+        let remote = null; try { remote = JSON.parse(snap.data().data); } catch (e) { /* 讀不出來：回報給 App，不覆蓋 */ }
+        if (!remote || cur !== expected || (remote.rev || '') !== (rev || '')) return { ok: false, remote, updatedAt: cur };
+      } else if (expected) return { ok: false, remote: null, updatedAt: 0 };
       tx.set(ref, { data: JSON.stringify(trip), updatedAt: trip.updatedAt, by: auth.currentUser ? auth.currentUser.uid : '' });
       return { ok: true };
     });
@@ -90,7 +90,7 @@
 
   async function fetchOnce(tripId) {
     if (!db) throw new Error('同步尚未連線');
-    const snap = await db.collection('trips').doc(tripId).get();
+    const snap = await db.collection('trips').doc(tripId).get({ source: 'server' }); // 加入時一定要看伺服器現況，不用快取
     if (!snap.exists) throw new Error('找不到這個共用行程（可能已刪除或 Firebase 設定不同）');
     return JSON.parse(snap.data().data);
   }

@@ -1163,6 +1163,7 @@ with sync_playwright() as p:
       return {{main:main.name,mainN:main.places.length,copy:!!cp,copyN:cp&&cp.places.length,copySynced:cp&&(cp.synced||cp.acct),cloud:window.__fb['{tid}'].name,pushes:window.__pushes}}}})()""")
     check('同步保護：兩邊都改過 → 雲端那份留著、這台改的另存衝突副本', st['main'] == '女朋友排好的版本' and st['cloud'] == '女朋友排好的版本' and st['copy'] and st['copyN'] == n_local and not st['copySynced'] and st['pushes'] == 0, str(st))
     gp.screenshot(path=f'{OUT}/60_conflict_toast.png')
+    gp.click('#modalBody [data-mact=ok]'); gp.wait_for_timeout(200)  # 衝突提醒要按「知道了」才關
     # 之後正常修改：推得上去
     gp.click('#btnSettings'); gp.fill('#sName', '台中跨年'); gp.click('[data-mact=ok]'); gp.wait_for_timeout(2000)
     check('同步保護：收到最新版之後正常修改會推上去', gp.evaluate(f"window.__fb['{tid}'].name") == '台中跨年' and gp.evaluate("window.__pushes") == 1)
@@ -1171,6 +1172,7 @@ with sync_playwright() as p:
     gp.click('#btnSettings'); gp.fill('#sName', '我同時改的'); gp.click('[data-mact=ok]'); gp.wait_for_timeout(2000)
     st = gp.evaluate(f"[TripApp.trip().name, window.__fb['{tid}'].name, TripApp.S.data.trips.some(x=>x.name.startsWith('我同時改的（衝突副本'))]")
     check('同步保護：推送瞬間雲端被別人改過 → 不蓋掉，這台的另存副本', st == ['她剛改的', '她剛改的', True], str(st))
+    gp.click('#modalBody [data-mact=ok]'); gp.wait_for_timeout(200)
     # 只是自動存檔（例如查到照片）：不推送
     gp.evaluate("window.__pushes=0;TripApp.trip().places[0].photoTry=Date.now();TripApp.save({silent:true})"); gp.wait_for_timeout(1800)
     check('同步保護：自動存檔不推送（不會用舊時間蓋掉雲端）', gp.evaluate("window.__pushes") == 0)
@@ -1214,6 +1216,7 @@ with sync_playwright() as p:
     gq.evaluate(f"window.__deliver('{qid}', false)"); gq.wait_for_timeout(1800)
     st = gq.evaluate(f"[TripApp.trip().name, window.__fb['{qid}'].name, window.__pushes, TripApp.S.data.trips.filter(x=>x.name.includes('衝突副本')).length]")
     check('舊版存的旅程在舊裝置上：不會蓋掉雲端的新版（這台的另存副本）', st[0] == '女朋友的新版' and st[1] == '女朋友的新版' and st[2] == 0 and st[3] == 1, str(st))
+    gq.click('#modalBody [data-mact=ok]'); gq.wait_for_timeout(200)
     # 舊版存的、其實跟雲端一樣：不多一份
     gq.evaluate("(()=>{const ts=TripApp.S.data.trips;TripApp.S.data.trips=ts.filter(x=>!x.name.includes('衝突副本'));const t=TripApp.trip();t.syncBase=-1;t.updatedAt=Date.now()-7200000;})()")
     gq.evaluate(f"(()=>{{const v=JSON.parse(JSON.stringify(TripApp.trip()));v.updatedAt=Date.now()-3600000;v.places.forEach(p=>{{p.photoTry=Date.now()}});delete v.syncBase;delete v.synced;window.__fb['{qid}']=v;window.__deliver('{qid}',false)}})()"); gq.wait_for_timeout(800)
@@ -1226,6 +1229,10 @@ with sync_playwright() as p:
     check('自己推送的回音先到：不會多出衝突副本、最後一次修改有推上去', st == ['改名二', '改名二', 0], str(st))
     check('舊版旅程與回音：沒有 JavaScript 錯誤', not g2err, '; '.join(g2err[:3]))
     g2.close()
+
+    # 17) 同步不蓋掉別人的修改：真正的 sync.js／auth.js 跑在假的 Firestore 上（多台裝置、兩個分頁）
+    sys.path.insert(0, os.path.dirname(os.path.abspath(__file__))); import sync_cases
+    sync_cases.run(br, BASE, check, OUT)
 
     # 14) 桌機版面
     dctx = br.new_context(viewport={'width': 1366, 'height': 800}, locale='zh-TW')

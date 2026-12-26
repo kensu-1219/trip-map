@@ -185,18 +185,17 @@
     const u = need();
     await col().doc(trip.id).update(ops.content(dataStr(trip), trip.updatedAt || now(), u.uid, ts()));
   }
-  /** 只在雲端還是 expected（這台上次看到的版本時間）時才推送；別人先改過就不寫，回傳雲端現在的版本 */
-  async function pushIf(trip, expected) {
+  /** 只在雲端還是「expected 時間＋rev 版本碼」那一版時才推送；不是就不寫，回傳雲端現在的版本 */
+  async function pushIf(trip, expected, rev) {
     const u = need();
     const ref = col().doc(trip.id), body = ops.content(dataStr(trip), trip.updatedAt || now(), u.uid, ts());
     return db.runTransaction(async (tx) => {
       const snap = await tx.get(ref);
       if (!snap.exists) throw new Error('找不到這趟旅程（可能已被刪除）');
       const d = snap.data();
-      if ((d.updatedAt || 0) !== (expected || 0)) {
-        let remote = null; try { remote = JSON.parse(d.data); } catch (e) { /* 壞掉當作沒有 */ }
-        return { ok: false, remote, updatedAt: d.updatedAt || 0 };
-      }
+      const cur = d.updatedAt || 1;
+      let remote = null; try { remote = JSON.parse(d.data); } catch (e) { /* 讀不出來：回報給 App，不覆蓋 */ }
+      if (!remote || cur !== expected || (remote.rev || '') !== (rev || '')) return { ok: false, remote, updatedAt: cur };
       tx.update(ref, body);
       return { ok: true };
     });
@@ -221,7 +220,7 @@
   async function remove(id) { need(); await col().doc(id).delete(); }
   async function fetchOne(id) {
     need();
-    const snap = await col().doc(id).get();
+    const snap = await col().doc(id).get({ source: 'server' });
     if (!snap.exists) throw new Error('找不到這趟旅程');
     return snap.data();
   }
