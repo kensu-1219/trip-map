@@ -11,6 +11,8 @@ import {
   doc, getDoc, setDoc, updateDoc, deleteDoc, collection, query, where, limit, getDocs,
   serverTimestamp, Timestamp, arrayUnion,
 } from 'firebase/firestore';
+import firebase from 'firebase/compat/app';
+import 'firebase/compat/firestore';
 
 const RULES = readFileSync(fileURLToPath(new URL('../../firestore.rules', import.meta.url)), 'utf8');
 const [host, port] = (process.env.FIRESTORE_EMULATOR_HOST || '127.0.0.1:8080').split(':');
@@ -459,6 +461,58 @@ describe('前端送出的寫入（js/auth.js ops）', () => {
   test('陌生人用加入的內容不行', async () => {
     const e = me('eve');
     await assertFails(updateDoc(tripDoc(as('eve')), OPS.join(seedTrip(), e.uid, e.email)));
+  });
+});
+
+// ───────────────────────── App 的推送交易（真正的 js/sync.js、js/auth.js 跑在模擬器上） ─────────────────────────
+// 雲端還是「這台根據的那一版（時間＋版本碼）」才寫得進去；兩台同時推只能有一台成功
+describe('推送交易 pushIf（js/sync.js、js/auth.js）', () => {
+  const src = (f) => readFileSync(fileURLToPath(new URL('../../js/' + f, import.meta.url)), 'utf8');
+  /** 一台裝置：把 App 的檔案原封不動載入，Firebase 換成模擬器連線 */
+  async function device(file, uid, token) {
+    const db = env.authenticatedContext(uid, token).firestore();
+    const user = { uid, email: token.email, emailVerified: true, providerData: [{ providerId: 'google.com' }] };
+    const auth = { currentUser: user, setPersistence: async () => {}, onAuthStateChanged: (cb) => { setTimeout(cb, 0); return () => {}; }, signInAnonymously: async () => {} };
+    const app = { auth: () => auth, firestore: () => ({ collection: (c) => db.collection(c), runTransaction: (f) => db.runTransaction(f), enablePersistence: async () => {} }) };
+    const fbAuth = () => auth; fbAuth.Auth = { Persistence: { LOCAL: 'local' } };
+    const win = { firebase: { apps: [], initializeApp: () => app, auth: fbAuth, firestore: { FieldValue: firebase.firestore.FieldValue } } };
+    new Function('window', 'firebase', 'module', src(file))(win, win.firebase, undefined);
+    const api = win.TripSync || win.TripAuth;
+    await api.init({ apiKey: 'x', projectId: 'trip-map-sync' });
+    return api;
+  }
+  const anon = (uid) => device('sync.js', uid, { firebase: { sign_in_provider: 'anonymous' } });
+  const trip = (name, updatedAt, rev, id = 'linktrip00000001') => ({ id, name, updatedAt, rev });
+
+  test('連結同步：雲端沒有才建立、版本對才更新、時間相同但版本碼不同就擋下', async () => {
+    const a = await anon('anonA'), b = await anon('anonB');
+    assert((await a.pushIf(trip('一', 100, 'r1'), 0, '')).ok, '新建要成功');
+    const dup = await b.pushIf(trip('B 新建', 100, 'r2'), 0, '');
+    assert(!dup.ok && dup.remote.name === '一', '已存在時不能當新建蓋掉');
+    const same = await b.pushIf(trip('B', 200, 'r3'), 100, 'other');
+    assert(!same.ok && same.remote.rev === 'r1' && same.updatedAt === 100, '時間相同、版本碼不同要擋下並回傳雲端那份');
+    assert(!(await b.pushIf(trip('B', 200, 'r3'), -1, '')).ok, '不知道基準時不能寫');
+    assert((await b.pushIf(trip('B', 200, 'r3'), 100, 'r1')).ok, '基準正確要成功');
+    assert((await a.fetchOnce('linktrip00000001')).name === 'B', '讀回來是 B');
+  });
+  test('連結同步：兩台同時根據同一版推送，只有一台成功', async () => {
+    const a = await anon('anonA'), b = await anon('anonB'), id = 'linktrip00000002';
+    await a.pushIf(trip('起點', 100, 'r0', id), 0, '');
+    const r = await Promise.all([a.pushIf(trip('A', 200, 'ra', id), 100, 'r0'), b.pushIf(trip('B', 200, 'rb', id), 100, 'r0')]);
+    assert(r.filter((x) => x.ok).length === 1, '只能有一台成功：' + JSON.stringify(r));
+    const lose = r.find((x) => !x.ok), win = r[0].ok ? 'A' : 'B';
+    assert(lose.remote.name === win && (await a.fetchOnce(id)).name === win, '輸的那台要拿到贏的內容');
+  });
+  test('帳號同步：讀不到不存在的旅程、上傳後成員各自推送也擋得住', async () => {
+    const ken = await device('auth.js', ...USERS.ken), ana = await device('auth.js', ...USERS.ana), id = 'accttrip00000001', now = Date.now();
+    await assertFails(ken.fetchOne(id));
+    await ken.create(trip('Ken 建的', now, 'k1', id));
+    assert((await ken.fetchOne(id)).memberUids[0] === 'uid_ken', '自己的讀得到');
+    await ken.invite(id, 'ana@gmail.com'); await ana.join(id);
+    const r = await Promise.all([ken.pushIf(trip('Ken', now + 1, 'k2', id), now, 'k1'), ana.pushIf(trip('Ana', now + 1, 'a2', id), now, 'k1')]);
+    assert(r.filter((x) => x.ok).length === 1, '只能有一台成功：' + JSON.stringify(r));
+    const cur = await read(id), name = JSON.parse(cur.data).name;
+    assert(name === (r[0].ok ? 'Ken' : 'Ana') && r.find((x) => !x.ok).remote.name === name, '輸的那台要拿到贏的內容');
   });
 });
 
