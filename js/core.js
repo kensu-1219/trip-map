@@ -719,6 +719,143 @@
     return out;
   }
 
+  /* ---------- 兩台都改過時自動合併 ----------
+   * base＝兩邊最後一致的內容、mine＝這台、theirs＝雲端。改到不同地方就兩邊都留；
+   * 改到同一處（同一個地點、同一天的順序、同一個欄位）就不猜，回傳 clash 讓呼叫的人另存副本。 */
+  const AUTO_KEYS = ['photo', 'photoTry', 'hoursWeek', 'spot']; // 各台自己查的，不算使用者的修改
+  const stable = (v) => JSON.stringify(v, (k, x) => (x && typeof x === 'object' && !Array.isArray(x) ? Object.keys(x).sort().reduce((o, q) => { o[q] = x[q]; return o; }, {}) : x));
+  const omit = (o, ks) => { const r = Object.assign({}, o); ks.forEach((k) => delete r[k]); return r; };
+  /** 順序合併：兩邊都換過順序、而且結果不同 → null。只是各自新增／拿掉就兩邊都套用 */
+  function mergeSeq(b, m, t) {
+    const eq = (x, y) => x.length === y.length && x.every((v, i) => v === y[i]);
+    if (eq(m, b) || eq(m, t)) return t.slice();
+    if (eq(t, b)) return m.slice();
+    const B = new Set(b), M = new Set(m), T = new Set(t);
+    const moved = (x, X) => !eq(x.filter((v) => B.has(v)), b.filter((v) => X.has(v)));
+    const mv = moved(m, M), tv = moved(t, T);
+    const all3 = (x) => x.filter((v) => B.has(v) && M.has(v) && T.has(v));
+    if (mv && tv && !eq(all3(m), all3(t))) return null;
+    if (m.some((v) => !B.has(v) && T.has(v)) && !eq(m.filter((v) => T.has(v)), t.filter((v) => M.has(v)))) return null; // 兩邊都把同一個排進這天、位置不同
+    const [main, side, S] = mv && !tv ? [m, t, T] : [t, m, M];
+    const out = main.filter((v) => !(B.has(v) && !S.has(v)));
+    side.forEach((v, i) => {
+      if (B.has(v) || out.includes(v)) return;
+      let at = 0;
+      for (let k = i - 1; k >= 0; k--) { const j = out.indexOf(side[k]); if (j >= 0) { at = j + 1; break; } }
+      while (at < out.length && !B.has(out[at]) && !S.has(out[at])) at++; // 兩邊加在同一個位置：雲端的在前
+      out.splice(at, 0, v);
+    });
+    return out;
+  }
+  /** 把行程拆成一項一項：{ 項目: 內容 }。用來記「這台曾經改過、送出去過哪些項目」 */
+  function tripParts(trip) {
+    const t = sanitizeTrip(JSON.parse(JSON.stringify(trip))), o = {}, auto = (p) => (p ? omit(p, AUTO_KEYS) : p);
+    ['id', 'updatedAt', 'theme', 'lastBackup', 'prevPlan'].forEach((k) => delete t[k]);
+    t.places.forEach((p) => { o['place:' + p.id] = stable(omit(p, AUTO_KEYS.concat('order', 'day', 'locked'))); o['place:' + p.id + ' 哪天'] = '' + p.day; o['place:' + p.id + ' 固定'] = '' + p.locked; });
+    new Set(t.places.map((p) => p.day)).forEach((d) => { if (d) o['day:' + d] = dayStops(t, d).map((p) => p.id).join('>'); });
+    ['dayBase', 'legModes', 'legNotes'].forEach((k) => Object.entries(t[k] || {}).forEach(([q, v]) => { o[k + ':' + q] = stable(auto(v)); }));
+    ['bookings', 'expenses'].forEach((k) => (t[k] || []).forEach((v) => { o[k + ':' + v.id] = stable(v); }));
+    t.members.forEach((v) => { o['members:' + v] = '1'; }); t.checklist.forEach((v) => { o['checklist:' + v.g + '|' + v.t] = stable(v); });
+    ['arrive', 'depart'].forEach((k) => { t[k] = t[k] ? [t[k].name, t[k].note] : null; }); t.base = auto(t.base);
+    Object.keys(t).filter((k) => !['places', 'dayBase', 'legModes', 'legNotes', 'bookings', 'expenses', 'members', 'checklist'].includes(k)).forEach((k) => { o[k] = stable(t[k]); });
+    return o;
+  }
+  const partsDiff = (x, y) => [...new Set([...Object.keys(x), ...Object.keys(y)])].filter((k) => x[k] !== y[k]);
+  /** x 是不是在 b 刪掉一天、後面整個往前移（刪完再加一天，天數看不出來） */
+  function dayShifted(b, x) {
+    const now = new Map(x.places.map((p) => [p.id, p.day])), left = b.places.filter((p) => p.day && now.has(p.id));
+    for (let k = 1; k <= b.days; k++) {
+      const after = left.filter((p) => p.day > k);
+      if (after.length && after.every((p) => now.get(p.id) === p.day - 1) && left.filter((p) => p.day === k).every((p) => now.get(p.id) !== k)) return true;
+    }
+    return false;
+  }
+  /** sent＝這台送出去過、但不確定有沒有寫進雲端的項目名稱 */
+  function mergeTrips(base, mine, theirs, sent) {
+    const [b, m, t] = [base, mine, theirs].map((x) => sanitizeTrip(JSON.parse(JSON.stringify(x))));
+    const clash = [], out = JSON.parse(JSON.stringify(t));
+    /** 三邊取一：norm 是拿來比的內容。都改過又不一樣就記一筆 */
+    const pick = (label, x, y, z, norm) => {
+      const f = (v) => stable(v == null ? null : norm ? norm(v) : v), a = f(x), c = f(y), d = f(z);
+      if (c === a || c === d) return z;
+      if (d === a) return y;
+      clash.push(label); return z;
+    };
+    const spot = (p) => omit(p, AUTO_KEYS), air = (v) => [v[0] ? [v[0].name, v[0].note] : null, v[1]]; // 機場的座標各台自動校正，不比
+    const special = ['id', 'updatedAt', 'theme', 'lastBackup', 'prevPlan', 'places', 'base', 'dayBase', 'arrive', 'arriveTime', 'depart', 'departTime', 'legModes', 'legNotes', 'bookings', 'expenses', 'members', 'checklist'];
+    // 沒特別處理的欄位（名稱、天數、日期、航班…和以後新增的）：整個欄位一起比
+    [...new Set([b, m, t].flatMap((x) => Object.keys(x)))].filter((k) => !special.includes(k)).forEach((k) => { out[k] = pick(k, b[k], m[k], t[k]); });
+    out.base = pick('base', b.base, m.base, t.base, spot);
+    ['arrive', 'depart'].forEach((k) => { const g = (x) => [x[k], x[k + 'Time']]; [out[k], out[k + 'Time']] = pick(k, g(b), g(m), g(t), air); });
+    ['dayBase', 'legModes', 'legNotes'].forEach((k) => {
+      const r = {};
+      new Set([b, m, t].flatMap((x) => Object.keys(x[k] || {}))).forEach((q) => { const v = pick(k + ':' + q, (b[k] || {})[q], (m[k] || {})[q], (t[k] || {})[q], k === 'dayBase' ? spot : null); if (v != null) r[q] = v; });
+      out[k] = r;
+    });
+    /** 有代碼的清單：一筆一筆比，順序另外合併 */
+    const listOf = (k, key, norm) => {
+      const ms = [b, m, t].map((x) => new Map((x[k] || []).map((v) => [key(v), v])));
+      if (ms.some((x, i) => x.size !== ([b, m, t][i][k] || []).length)) { out[k] = pick(k, b[k], m[k], t[k]); return; } // 代碼重複：整份一起比
+      const keep = new Map();
+      new Set(ms.flatMap((x) => [...x.keys()])).forEach((q) => { const v = pick(k + ':' + q, ms[0].get(q), ms[1].get(q), ms[2].get(q), norm); if (v != null) keep.set(q, v); });
+      const seq = mergeSeq(...ms.map((x) => [...x.keys()]));
+      if (!seq) clash.push(k + ' 順序');
+      out[k] = (seq || [...ms[2].keys()]).filter((q) => keep.has(q)).map((q) => keep.get(q));
+    };
+    listOf('bookings', (v) => v.id); listOf('expenses', (v) => v.id); listOf('members', (v) => v);
+    listOf('checklist', (v) => v.g + '|' + v.t);
+
+    // 地點：內容、排在哪天、當天順序分開看，所以一個人調順序、另一個人寫備註不算衝突
+    const P = [b, m, t].map((x) => new Map(x.places.map((p) => [p.id, p])));
+    if (P.some((x, i) => x.size !== [b, m, t][i].places.length)) clash.push('places');
+    const body = (p) => omit(p, AUTO_KEYS.concat('day', 'order', 'locked')), done = new Map();
+    new Set([...P[2].keys(), ...P[1].keys()]).forEach((id) => {
+      const [x, y, z] = P.map((q) => q.get(id)), at = 'place:' + id;
+      if (x && (!y || !z)) { // 一邊刪掉：另一邊沒動過才真的刪
+        const left = y || z; if (stable([body(left), left.day, left.locked]) !== stable([body(x), x.day, x.locked])) clash.push(at);
+        return;
+      }
+      if (!y || !z) { done.set(id, Object.assign({}, y || z)); return; } // 新加的
+      const p = Object.assign({}, pick(at, x, y, z, body)), other = stable(body(p)) === stable(body(z)) ? y : z;
+      if (other.name === p.name) AUTO_KEYS.forEach((k) => { if (!p[k] && other[k]) p[k] = other[k]; });
+      p.day = pick(at + ' 哪天', x && x.day, y.day, z.day); p.locked = pick(at + ' 固定', x && x.locked, y.locked, z.locked);
+      done.set(id, p);
+    });
+    const dayIds = (x, d) => x.places.filter((p) => p.day === d).sort((p, q) => p.order - q.order).map((p) => p.id);
+    new Set([b, m, t].flatMap((x) => x.places.map((p) => p.day))).forEach((d) => {
+      const its = dayIds(t, d); let seq = mergeSeq(dayIds(b, d), dayIds(m, d), its);
+      if (!seq) { if (d) clash.push('day:' + d); seq = its; } // 第 0 天＝還沒排，沒有順序可言
+      if (!d) return;
+      seq = seq.filter((id) => done.has(id) && done.get(id).day === d);
+      done.forEach((p, id) => { if (p.day === d && !seq.includes(id)) seq.push(id); });
+      const same = seq.length === its.length && seq.every((id, i) => id === its[i]);
+      seq.forEach((id, i) => { done.get(id).order = same ? P[2].get(id).order : i; });
+    });
+    done.forEach((p, id) => { if (!p.day) p.order = (P[2].get(id) || p).day === 0 ? (P[2].get(id) || p).order : 0; });
+    out.places = [...done.values()];
+
+    // 分開看都沒撞到，合起來卻不對的情況
+    const placing = (x) => stable([x.places.map((p) => [p.id, p.day]).sort(), Object.entries(x.dayBase || {}).map(([k, v]) => [k, v && v.name]).sort()]);
+    [[m, t], [t, m]].forEach(([x, y]) => { if ((x.days < b.days || dayShifted(b, x)) && placing(x) !== placing(y) && placing(y) !== placing(b)) clash.push('days'); }); // 一邊刪掉一天（後面的往前移）、另一邊改了安排
+    [[P[1], t], [P[2], m]].forEach(([left, y]) => ['legNotes', 'legModes'].forEach((k) => Object.keys(y[k] || {}).forEach((q) => { // 一邊刪掉地點、另一邊剛寫了到那裡的交通
+      if (y[k][q] !== (b[k] || {})[q] && q.split('>').some((id) => P[0].has(id) && !left.has(id))) clash.push(k + ':' + q);
+    })));
+    if (sent && sent.length) { // 送出去過、又改回原樣的項目：看起來像「沒改過」，雲端那份其實可能就是這台送的
+      const pb = tripParts(b), pm = tripParts(m), pt = tripParts(t);
+      sent.forEach((k) => { if (pm[k] === pb[k] && pt[k] !== pb[k]) clash.push(k + ' 改回來過'); });
+      const ids = (x, k) => (x[k] || '').split('>').filter(Boolean);
+      sent.filter((k) => k.startsWith('day:')).forEach((k) => { // 順序只比三邊都在這天的地點
+        const [B, M, T] = [pb, pm, pt].map((x) => ids(x, k)), all = (x) => x.filter((v) => B.includes(v) && M.includes(v) && T.includes(v)).join('>');
+        if (all(M) === all(B) && all(T) !== all(B)) clash.push(k + ' 順序改回來過');
+      });
+    }
+    const moved = stable(m.places.map((p) => [p.id, p.day, p.order])) !== stable(b.places.map((p) => [p.id, p.day, p.order]));
+    out.prevPlan = moved ? m.prevPlan : t.prevPlan;
+    const clean = sanitizeTrip(JSON.parse(JSON.stringify(out)));
+    if (stable(omit(clean, ['updatedAt'])) !== stable(omit(JSON.parse(JSON.stringify(out)), ['updatedAt']))) clash.push('整理後內容會變'); // 例：付款人已被對方移除、超過數量上限
+    return { trip: clash.length ? null : clean, clash };
+  }
+
   /** 合併新地點：同名且 80m 內視為重複 */
   function mergePlaces(existing, incoming) {
     const added = [], dup = [];
@@ -1462,7 +1599,7 @@
 
   return {
     haversine, validLatLng, uid, fmtDist, fmtDur, fmtDurShort, parseGoogleMapsUrl, parseCSV, parseImport,
-    cleanKey, parseGeoJSON, parseTakeoutCSV, parseKML, newTrip, sanitizeTrip, sanitizePlace, mergePlaces,
+    cleanKey, parseGeoJSON, parseTakeoutCSV, parseKML, newTrip, sanitizeTrip, sanitizePlace, mergePlaces, mergeTrips, mergeSeq, tripParts, partsDiff,
     MODES, estimateLeg, suggestMode, gmapsDirUrl, gmapsPlaceUrl, gmapsDayUrl, appleDirUrl, applePlaceUrl, timeline, hm, toMin, centroid, balancedClusters,
     orderStops, planDays, pathLen, dayStops, legKey, parseOsrm, decodePolyline, parseGoogleRoute,
     b64urlEncode, b64urlDecode, packTrip, unpackTrip, dayColor, PALETTE, CATS, guessCat, catFromGoogleType, parseHours, hoursWarning, THEMES, NEARBY, NEARBY_G, parseGoogleNearby, overpassQuery, parseOverpass, fmtFare, buildICS, CAT_COLOR, BOOK_TYPES, sanitizeBooking, bookingsOn, sanitizeExpense, settle, parseItineraryText, cleanPlaceName, wikiPick, wikiLangs, PHOTO_GEO_CATS, sanitizePhoto, parseOSMHours, parseGoogleWeek, hoursFor, weekSummary, nightHotel, samePlace, hotelsToNights, isLodging, dayEnds, multiHotel, sanitizeFlights, leaveHomeMin, clearDay, removeDay, parseNoteTags, applyNoteTags, placeMeals, dayStartTime, departDeadline, CLEAR_MIN, CHECKIN_MIN,

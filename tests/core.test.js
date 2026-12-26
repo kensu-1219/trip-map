@@ -601,3 +601,79 @@ test('帳號版：摘要（給介面用，不含行程內容）', () => {
   assert.deepStrictEqual(s.pending, ['bob@gmail.com']);
   assert.strictEqual(AO.summary('t1', { ...seedDoc(), data: 'oops' }, 'uk', 'ken@gmail.com').name, '');
 });
+
+/* ---------- 兩台都改過時自動合併（mergeTrips） ---------- */
+const mp = (id, day, order, o) => ({ id, name: '點' + id, lat: 24 + order / 100, lng: 120, day, order, cat: 'food', ...o });
+const mt = () => C.sanitizeTrip({ id: 'mergetrip01', name: '測試', days: 3, updatedAt: 1, members: ['我', '她'], places: [mp('a', 1, 0), mp('b', 1, 1), mp('c', 1, 2), mp('d', 2, 0), mp('e', 0, 0)] });
+const mg = (f, g) => { const b = mt(), m = mt(), t = mt(); f(m); g(t); t.updatedAt = 9; return C.mergeTrips(b, m, t); };
+const by = (t, id) => t.places.find((p) => p.id === id);
+const day = (t, d) => C.dayStops(t, d).map((p) => p.id).join('');
+const setDay = (t, d, ids) => { t.places.forEach((p) => { if (p.day === d && !ids.includes(p.id)) { p.day = 0; p.order = 0; } }); [...ids].forEach((id, i) => { const p = by(t, id); p.day = d; p.order = i; }); };
+test('合併：改到不同地方 → 兩邊都留', () => {
+  let r = mg((m) => { by(m, 'a').note = '手機'; }, (t) => { by(t, 'b').note = '電腦'; }).trip;
+  assert.deepStrictEqual([by(r, 'a').note, by(r, 'b').note], ['手機', '電腦']);
+  r = mg((m) => { m.name = '新名'; m.legNotes = { 'a>b': '公車' }; }, (t) => { t.days = 5; t.legNotes = { 'b>c': '走路' }; t.dayStart = '08:00'; }).trip;
+  assert.deepStrictEqual([r.name, r.days, r.dayStart, r.legNotes], ['新名', 5, '08:00', { 'a>b': '公車', 'b>c': '走路' }]);
+  r = mg((m) => setDay(m, 1, 'cba'), (t) => { by(t, 'b').note = '要訂位'; t.places.push(mp('x', 1, 3)); }).trip;
+  assert.ok(day(r, 1).includes('x') && day(r, 1).replace('x', '') === 'cba'); assert.strictEqual(by(r, 'b').note, '要訂位');
+  r = mg((m) => m.places.push(mp('m', 1, 3)), (t) => t.places.push(mp('x', 1, 3))).trip;
+  assert.strictEqual(day(r, 1), 'abcxm');
+  r = mg((m) => { m.places = m.places.filter((p) => p.id !== 'a'); }, (t) => setDay(t, 1, 'acb')).trip;
+  assert.strictEqual(day(r, 1), 'cb');
+  r = mg((m) => setDay(m, 2, 'da'), (t) => setDay(t, 1, 'cab')).trip;
+  assert.deepStrictEqual([day(r, 1), day(r, 2)], ['cb', 'da']);
+});
+test('合併：改到同一處 → 不猜，交給衝突副本', () => {
+  const bad = (f, g, why) => { const r = mg(f, g); assert.strictEqual(r.trip, null, why); assert.ok(r.clash.length); };
+  bad((m) => { by(m, 'a').note = '1'; }, (t) => { by(t, 'a').fixTime = '12:00'; }, '同一個地點');
+  bad((m) => setDay(m, 1, 'cba'), (t) => setDay(t, 1, 'bac'), '同一天順序');
+  bad((m) => setDay(m, 2, 'da'), (t) => setDay(t, 3, 'a'), '排到不同天');
+  bad((m) => { m.places = m.places.filter((p) => p.id !== 'a'); }, (t) => { by(t, 'a').note = '必去'; }, '一刪一改');
+  bad((m) => { t0(m); }, (t) => { t.name = '乙'; }, '名稱');
+  bad((m) => C.removeDay(m, 1), (t) => t.places.push(mp('x', 3, 0)), '刪一天又加地點');
+  bad((m) => { m.members = ['我']; }, (t) => { t.expenses = [{ id: 'exp01', title: '晚餐', amount: 100, payer: '她', split: ['我', '她'], date: '' }]; }, '移除同行者又記他付的帳');
+  bad((m) => { m.places = m.places.filter((p) => p.id !== 'a'); }, (t) => { t.legNotes = { 'a>b': '公車' }; }, '刪地點又寫到那裡的交通');
+  bad((m) => { C.removeDay(m, 1); m.days += 1; }, (t) => t.places.push(mp('x', 2, 5)), '刪一天再加一天');
+  bad((m) => { m.places = m.places.filter((p) => p.id !== 'a'); }, (t) => { by(t, 'a').locked = true; }, '一刪一鎖定');
+  bad((m) => setDay(m, 2, 'ad'), (t) => setDay(t, 2, 'da'), '同一個排進同一天、位置不同');
+  const b = mt(), t = mt(); by(t, 'a').note = '打錯'; t.name = '她改名';
+  assert.ok(C.mergeTrips(b, mt(), t, []).trip); assert.strictEqual(C.mergeTrips(b, mt(), t, ['place:a']).trip, null, '送出去過又改回來');
+  function t0(m) { m.name = '甲'; }
+});
+test('合併：各台自動查到的照片、機場座標不算修改', () => {
+  const r = mg((m) => { by(m, 'a').photoTry = 5; by(m, 'a').hoursWeek = ['1', '2', '3', '4', '5', '6', '7']; }, (t) => { by(t, 'a').note = '她寫的'; }).trip;
+  assert.strictEqual(by(r, 'a').note, '她寫的'); assert.strictEqual(by(r, 'a').hoursWeek[0], '1');
+});
+test('合併：亂數 3000 組，成功時兩邊的修改一定都在、沒改的不會變', () => {
+  let s = 7; const rnd = (n) => { s = (s * 1103515245 + 12345) % 2147483648; return Math.floor(s / 65536) % n; };
+  let ok = 0, no = 0;
+  for (let i = 0; i < 3000; i++) {
+    const b = mt(), m = mt(), t = mt(), want = [];
+    for (const [who, x] of [['m', m], ['t', t]]) for (let k = 0, n = 1 + rnd(3); k < n; k++) {
+      const p = x.places[rnd(x.places.length)], v = who + i + k;
+      switch (rnd(8)) {
+        case 0: if (p) { p.note = v; want.push((r) => (x.places.includes(p) && p.note === v ? by(r, p.id) && by(r, p.id).note === v : true)); } break;
+        case 1: x.places.push(mp('n' + who + k, 1 + rnd(3), 50 + k)); want.push((r) => !x.places.some((q) => q.id === 'n' + who + k) || !!by(r, 'n' + who + k)); break;
+        case 2: if (p) { x.places = x.places.filter((q) => q !== p); want.push((r) => !by(r, p.id)); } break;
+        case 3: if (p) { const d = rnd(4); p.day = d; p.order = 99; const was = (by(b, p.id) || {}).day; want.push((r) => !x.places.includes(p) || p.day === was || by(r, p.id).day === p.day); } break;
+        case 4: { const l = C.dayStops(x, 1); if (l.length > 1) l.reverse().forEach((q, j) => { q.order = j; }); break; }
+        case 5: x.legNotes = { ...x.legNotes, ['b>' + rnd(4)]: v }; { const c = { ...x.legNotes }; want.push((r) => Object.keys(c).every((q) => c[q] !== v || x.legNotes[q] !== v || r.legNotes[q] === v)); } break;
+        case 6: x.name = v; want.push((r) => x.name !== v || r.name === v); break;
+        default: x.bookings.push(C.sanitizeBooking({ id: 'bk' + who + k, type: 'hotel', title: v })); want.push((r) => r.bookings.some((q) => q.title === v));
+      }
+    }
+    const before = JSON.stringify([b, m, t]), res = C.mergeTrips(b, m, t); assert.strictEqual(JSON.stringify([b, m, t]), before, '不能改到傳進來的資料');
+    if (!res.trip) { no++; continue; }
+    ok++;
+    want.forEach((f, k) => assert.ok(f(res.trip), 'seed ' + i + ' 第 ' + k + ' 項修改不見\n' + JSON.stringify([m.places, t.places, res.trip.places])));
+    const ids = res.trip.places.map((p) => p.id); assert.strictEqual(new Set(ids).size, ids.length);
+    [m, t].forEach((x) => x.places.filter((p) => !b.places.some((q) => q.id === p.id)).forEach((p) => assert.ok(by(res.trip, p.id))));
+  }
+  assert.ok(ok > 500 && no > 300, ok + '/' + no);
+});
+test('合併：只有一邊改 → 結果就是那一邊', () => {
+  const same = (x, y) => assert.deepStrictEqual({ ...x, updatedAt: 0 }, { ...y, updatedAt: 0 });
+  const f = (x) => { setDay(x, 1, 'cba'); x.name = 'Z'; x.dayBase = { 1: C.sanitizePlace({ id: 'base-1', name: '飯店', lat: 24, lng: 120, cat: 'hotel' }) }; };
+  const a = C.sanitizeTrip(((x) => { f(x); return x; })(mt()));
+  same(mg(f, () => {}).trip, a); same(mg(() => {}, f).trip, a);
+});

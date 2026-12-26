@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.37.0';
+  const VERSION = '1.38.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -61,7 +61,7 @@
     clearTimeout(saveT);
     S.data.trips.forEach((x) => { if (!G.bury[x.id]) revive(x.id); }); // 還在清單裡＝匯入或復原回來的
     saveT = setTimeout(() => {
-      if (!writeStore()) { try { localStorage.removeItem('tripmap.hist'); } catch (e) { /* 照樣再試 */ } if (!writeStore()) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000); } // 空間不夠：先犧牲版本紀錄，行程優先
+      if (!writeStore()) { try { localStorage.removeItem('tripmap.last'); if (writeStore()) return; localStorage.removeItem('tripmap.hist'); } catch (e) { /* 照樣再試 */ } if (!writeStore()) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000); } // 空間不夠：先犧牲版本紀錄，行程優先
     }, 200);
     if (!opts || (!opts.fromRemote && !opts.localOnly)) {
       if (!opts || !opts.silent) histTick(t);
@@ -2154,7 +2154,8 @@
    * 每趟在本機記：syncBase＋syncRev＝這台內容是根據雲端哪一版改來的；syncVia＝那一版在哪個雲端（連結／帳號）；
    *              syncSent＝這份內容推出去過的版本（時間＋版本碼）（回音比結果先到、推完就關掉 App 時用來認得自己）。
    * - 推送用交易：雲端還是「這份內容自己的基準」那一版才寫入，所以分頁之間交換內容也不會蓋掉別人。
-   * - 雲端換成別的版本：這台沒改過就換成雲端的；這台改過、或雲端的時間反而較舊，就兩份都留（這台的另存衝突副本）。
+   * - 雲端換成別的版本：這台沒改過就換成雲端的；兩邊改到不同地方就合成一份（autoMerge）；
+   *   改到同一處、或分不出誰改了哪裡，就兩份都留（這台的另存衝突副本）。
    * - 打開後還沒收到伺服器確認的版本之前，不推。 */
   const G = { seen: new Set(), timer: {}, inflight: {}, hold: {}, past: {}, gen: {}, later: {}, tab: {}, work: {}, fail: {}, born: {}, mode: {}, disk: {}, bury: {}, tabAt: {}, redo: [], ime: false, redraw: false, raw: null, base: { settings: {}, flags: {} } };
   const modeOf = (t) => (t.acct ? 'acct' : t.synced ? 'link' : t.localOnly ? 'only' : '');
@@ -2198,9 +2199,64 @@
   const revOf = (remote) => (remote ? (typeof remote.rev === 'string' && remote.rev) || '~' + hash(canon(remote)) : '');
   const hash = (str) => [2166136261, 3339675911].map((seed) => { let x = seed; for (let i = 0; i < str.length; i++) x = Math.imul(x ^ str.charCodeAt(i), 16777619) >>> 0; return x.toString(36).padStart(7, '0'); }).join('');
   const didSend = (t, v) => (t.syncSent || []).includes(v); // v＝時間＋版本碼，兩個都要對
-  function setBase(t, at, rev) {
+  /** 上次跟雲端一致的內容（每趟一份，只存這台）：兩邊都改過時拿來比誰改了哪裡。存不下或對不上版本就不自動合併。
+   *  v＝哪一版、j＝內容、w＝送出去過但還沒確認寫進雲端的項目 */
+  const LAST_KEY = 'tripmap.last', LAST = {};
+  const lastEntry = (t) => { // 另一個分頁記的也算
+    const v = baseVer(t), hit = [LAST[t.id], (LS.get(LAST_KEY, null) || {})[t.id]].filter((x) => x && x.v === v);
+    return hit.length && baseOf(t) > 0 ? { v, j: hit[0].j, w: [...new Set(hit.flatMap((x) => x.w || []))] } : null;
+  };
+  function putLast(t, e) {
+    LAST[t.id] = e;
+    const all = LS.get(LAST_KEY, null) || {}, o = {};
+    Object.keys(all).forEach((id) => { if (S.data.trips.some((x) => x.id === id && kindOf(x))) o[id] = all[id]; });
+    o[t.id] = e;
+    if (!LS.set(LAST_KEY, o)) try { localStorage.removeItem(LAST_KEY); } catch (x) { /* 留著舊的會對不上版本，不會被拿來用 */ }
+  }
+  function keepLast(t, doc) {
+    try {
+      if (lastEntry(t) || (t.syncSent || []).some((v) => parseInt(v, 10) > baseOf(t))) return; // 已經送過東西出去、卻沒記到送了什麼：等下一版
+      const d = Object.assign({}, doc); ['prevPlan', 'rev', 'fresh'].forEach((k) => delete d[k]);
+      const slim = (p) => { const q = Object.assign({}, p); ['photo', 'photoTry', 'hoursWeek', 'spot'].forEach((k) => delete q[k]); return q; };
+      d.places = (d.places || []).map(slim);
+      putLast(t, { v: baseVer(t), j: JSON.stringify(d), w: [] });
+    } catch (e) { /* 沒記到就照舊另存副本 */ }
+  }
+  /** 推送前：記下這次送了哪些項目。回傳接續的線（見 autoMerge） */
+  function noteSend(t, body) {
+    try {
+      const e = lastEntry(t); if (!e) return C.uid();
+      const last = JSON.parse(e.j), w = [...new Set(e.w.concat(C.partsDiff(C.tripParts(last), C.tripParts(body))))];
+      if (w.length !== e.w.length) putLast(t, { v: e.v, j: e.j, w });
+      return last.line || C.uid();
+    } catch (x) { delete LAST[t.id]; return C.uid(); }
+  }
+  /** 兩邊改到不同地方 → 合成一份、接在雲端那版後面再推。做不到就回傳 false（照舊兩份都留） */
+  function autoMerge(t, remote, R) {
+    if (!remote.rev || !dirty(t)) return false;
+    // line：新版 App 接著改時一直沿用同一個代碼。中間有舊版 App 或「第一次上傳」整份蓋過，代碼就會換掉或不見，
+    // 那時分不出少掉的東西是誰刪的，不合併
+    let m = null;
+    try {
+      const e = lastEntry(t), last = e && JSON.parse(e.j); if (!last || !last.line || last.line !== remote.line) return false;
+      m = C.mergeTrips(last, t, remote, e.w).trip;
+    } catch (e) { return false; }
+    if (!m) return false;
+    const was = t.updatedAt || 0, trail = t.syncTrail || [], same = sameTrip(m, remote);
+    histAdd(t, '合併同行者的修改前', true);
+    cancelPush(t);
+    putContent(t, m, Object.assign(keepFlags(t), { theme: t.theme || 'auto', updatedAt: same ? R : Math.max(Date.now(), R + 1, was + 1) }));
+    delete t.syncSent; setBase(t, R, revOf(remote), remote); t.syncTrail = [was, R].concat(trail).slice(0, TRAIL_MAX); G.gen[t.id] = (G.gen[t.id] || 0) + 1;
+    if (t.acct) A.remoteAt[t.id] = R;
+    save({ silent: true, fromRemote: true });
+    if (t.id === S.data.current) { renderExt(); toast('已合併：同行者改的和這台改的都留著', 5000); } else renderTripSelect();
+    pushSoon(t); return true;
+  }
+  /** doc＝雲端那一版的內容（有的話順便記下來，之後自動合併用） */
+  function setBase(t, at, rev, doc) {
     if (baseOf(t) >= 0 && baseVer(t) !== ver(at, rev)) (G.past[t.id] = G.past[t.id] || {})[baseVer(t)] = Date.now();
     t.syncBase = at || 0; t.syncRev = rev || ''; t.syncVia = kindOf(t);
+    if (doc) keepLast(t, doc);
   }
   const keepFlags = (t) => { const o = {}; SYNC_FLAGS.concat('lastBackup').forEach((k) => { if (t[k] !== undefined) o[k] = t[k]; }); return o; };
   /** 換掉內容但保留同一個物件（排隊中的推送、監聽都認物件） */
@@ -2225,13 +2281,14 @@
     const isBase = (remote) => (baseRev ? revOf(remote) === baseRev : !remote.rev);
     t.syncSent = [ver(at, rev)].concat(t.syncSent || []).slice(0, 5);
     writeStore(); // 先記下版本碼再推：推完馬上關掉、或回音先到別的分頁，也認得是自己的
-    const body = Object.assign(cloudCopy(t), { rev });
+    const body = JSON.parse(JSON.stringify(Object.assign(cloudCopy(t), { rev }))); // 整份複製：推送途中再改，不能混進這一版
+    body.line = noteSend(t, body);
     G.inflight[id] = rev; let again = false;
     try {
       const r = await within(kind === 'link' ? SY.init(settings().fbConfig).then(() => SY.pushIf(body, base, isBase)) : TA().pushIf(body, base, isBase));
       delete G.inflight[id]; delete G.fail[id];
       if (r.ok) {
-        if (didSend(t, ver(at, rev))) { setBase(t, at, rev); if (kind === 'acct') A.remoteAt[id] = at; } // 途中內容被換掉的話，基準跟著新內容走
+        if (didSend(t, ver(at, rev))) { setBase(t, at, rev, body); if (kind === 'acct') A.remoteAt[id] = at; } // 途中內容被換掉的話，基準跟著新內容走
         save({ silent: true, localOnly: true }); pushBadge(t, kind, true); again = true;
       } else reconcile(t, r.remote, r.updatedAt, false, true); // 雲端已經是別的版本：照規則處理
     } catch (e) {
@@ -2259,16 +2316,18 @@
     delete G.later[t.id];
     if (base >= 0 && base === R && (t.syncRev ? t.syncRev === rev : !remote.rev && (dirty(t) || sameTrip(t, remote)))) { // 雲端還是我根據的那一版
       if (!t.syncRev && !dirty(t)) t.syncRev = rev;
+      if (t.syncRev === rev) keepLast(t, remote);
       pushSoon(t); return;
     }
-    if (didSend(t, v)) { setBase(t, R, rev); save({ silent: true, localOnly: true }); pushSoon(t); return; } // 自己推的那一版
+    if (didSend(t, v)) { setBase(t, R, rev, remote); save({ silent: true, localOnly: true }); pushSoon(t); return; } // 自己推的那一版
     if (sameTrip(t, remote)) {
       cancelPush(t); if (t.updatedAt !== R) t.syncTrail = [t.updatedAt || 0].concat(t.syncTrail || []).slice(0, TRAIL_MAX);
-      t.updatedAt = R; setBase(t, R, rev); save({ silent: true, localOnly: true }); return;
+      t.updatedAt = R; setBase(t, R, rev, remote); save({ silent: true, localOnly: true }); return;
     }
     if (busy(t)) { G.later[t.id] = [remote, R, baseVer(t)]; return; }
     const oldApp = !remote.rev && t.syncRev && t.syncRev[0] !== '~';
     const over = remote.fresh && t.syncRev; // 別台「第一次上傳」蓋過我已經在雲端的那份（兩台同時上傳）：不是接著我的改
+    if (!over && autoMerge(t, remote, R)) return;
     if (dirty(t) || R <= base || over) { addCopy(t); histAdd(t, '衝突時這台的版本'); }
     applyRemote(t, remote, R);
     if (oldApp && t.id === S.data.current) toast('同行者的 App 是舊版，請他更新，才不會蓋掉你的修改', 8000);
@@ -2313,7 +2372,7 @@
     histAdd(t, '收到同行者更新前', !didSend(t, baseVer(t))); // 這台自己推過的內容一定留一版（舊版 App 會整份蓋過去）
     cancelPush(t);
     putContent(t, s, Object.assign(keepFlags(t), { theme: t.theme || 'auto', updatedAt: R })); // 主題各台用自己的
-    setBase(t, R, revOf(remote)); delete t.syncSent; t.syncTrail = []; G.gen[t.id] = (G.gen[t.id] || 0) + 1;
+    delete t.syncSent; setBase(t, R, revOf(remote), remote); t.syncTrail = []; G.gen[t.id] = (G.gen[t.id] || 0) + 1;
     if (t.acct) A.remoteAt[t.id] = R;
     save({ silent: true, fromRemote: true });
     if (t.id === S.data.current) { renderExt(); toast('同行者更新了行程'); } else renderTripSelect();
@@ -2395,7 +2454,7 @@
       return true;
     };
     const keep = () => a !== b; // 留這個分頁的：儲存裡那份不一樣就再寫一次
-    const sameLine = a === b || fwd || back, sameBase = baseVer(it) === baseVer(cur) || didSend(cur, baseVer(it)) || didSend(it, baseVer(cur));
+    const sameLine = a === b || fwd || back, sameBase = baseVer(it) === baseVer(cur) || (baseOf(it) > baseOf(cur) ? didSend(cur, baseVer(it)) : didSend(it, baseVer(cur))); // 只有基準比較新的那一版是對方推的，才算接著改
     if (sameLine || sameBase || !kind) {
       const flags = baseFlags(baseOf(it) > baseOf(cur) ? it : cur); // 同一條線上，基準走得比較前面的為準
       const sent = [...new Set((it.syncSent || []).concat(cur.syncSent || []))].slice(0, 5); if (sent.length) flags.syncSent = sent;
@@ -2612,7 +2671,7 @@
         if (acctHidden()[id]) continue;
         try {
           const t = C.sanitizeTrip(JSON.parse(doc.data)); t.id = id; t.acct = true; t.theme = 'auto'; t.updatedAt = doc.updatedAt || 0;
-          setBase(t, t.updatedAt, revOf(JSON.parse(doc.data))); revive(id); if (!fromCache) G.seen.add(id);
+          setBase(t, t.updatedAt, revOf(JSON.parse(doc.data)), JSON.parse(doc.data)); revive(id); if (!fromCache) G.seen.add(id);
           S.data.trips.push(t); added++;
         } catch (e) { /* 壞掉的就略過 */ }
         continue;
@@ -2662,10 +2721,10 @@
     const offline = (e) => navigator.onLine === false || /unavailable|offline|network|deadline/i.test(((e && e.code) || '') + ' ' + ((e && e.message) || ''));
     const on = () => { if (wasSynced) { t.synced = false; cancelPush(t); SY.stop(t.id); } t.acct = true; delete t.localOnly; delete acctHidden()[t.id]; };
     const send = async () => { // 回傳前又改過的話，基準只算到送出的那一版
-      const at = t.updatedAt || 0, rev = C.uid(), id = t.id;
+      const at = t.updatedAt || 0, rev = C.uid(), id = t.id, body = JSON.parse(JSON.stringify(Object.assign(cloudCopy(t), { rev, fresh: 1, line: C.uid() })));
       t.syncSent = [ver(at, rev)].concat(t.syncSent || []).slice(0, 5); G.inflight[id] = rev;
-      try { await within(TA().create(Object.assign(cloudCopy(t), { rev, fresh: 1 }))); } finally { delete G.inflight[id]; }
-      if (didSend(t, ver(at, rev))) setBase(t, at, rev);
+      try { await within(TA().create(body)); } finally { delete G.inflight[id]; }
+      if (didSend(t, ver(at, rev))) setBase(t, at, rev, body);
       A.remoteAt[id] = at; G.seen.add(id); G.born[id] = Date.now(); delete G.hold[id]; pushSoon(t);
     };
     try {
@@ -3065,7 +3124,7 @@
           cur.synced = true; delete cur.localOnly; got.push(cur); watchTrip(cur); reconcile(cur, raw, raw.updatedAt, false); continue;
         }
         const remote = C.sanitizeTrip(raw);
-        remote.id = id; remote.synced = true; remote.theme = 'auto'; setBase(remote, remote.updatedAt, revOf(raw)); // 不沿用對方的主題配色
+        remote.id = id; remote.synced = true; remote.theme = 'auto'; setBase(remote, remote.updatedAt, revOf(raw), raw); // 不沿用對方的主題配色
         S.data.trips.push(remote); revive(id); watchTrip(remote); got.push(remote);
       } catch (e) { bad.push(id); }
     }

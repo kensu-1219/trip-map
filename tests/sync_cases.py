@@ -84,7 +84,7 @@ class Cloud:
     def put(self, trip, at=None, rev=None, col='trips', **extra):
         t = copy.deepcopy(trip); at = at if at is not None else t['updatedAt']; t['updatedAt'] = at
         for k in ('synced', 'acct', 'syncBase', 'localOnly'): t.pop(k, None)
-        if rev: t['rev'] = rev
+        if rev: t['rev'] = rev; t.setdefault('line', 'L0')  # 有版本碼＝新版 App 推的，接續代碼會一直沿用
         self.commit(f"{col}/{t['id']}", None, {'data': json.dumps(t, ensure_ascii=False), 'updatedAt': at, 'by': 'other', **extra}, False)
     def trip(self, id=ID, col='trips'):
         r = self.d.get(f'{col}/{id}'); return json.loads(r['d']['data']) if r else None
@@ -221,8 +221,8 @@ def run(br, base, check, out, only=''):
     def c11_推送瞬間雲端換成同時間的別人版本():
         cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [link()]); p.wait_for_timeout(200)
         edit(p, "t.name='第一次'"); p.wait_for_timeout(1700); at = cl.trip()['updatedAt']
-        cl.put(mk(name='她改的', at=at), rev='her1'); edit(p, "t.days=5"); p.wait_for_timeout(1700)
-        check('同步 4：推送前雲端被換成時間相同的別人版本 → 交易擋下', cl.trip()['name'] == '她改的' and len(copies(p)) == 1, str([cl.trip()['name'], len(copies(p))]))
+        cl.put(mk(name='她改的', at=at, line=cl.trip()['line']), rev='her1'); edit(p, "t.days=5"); p.wait_for_timeout(3200)
+        check('同步 4：推送前雲端被換成時間相同的別人版本 → 交易擋下，改不同欄位就合併', cl.trip()['name'] == '她改的' and cl.trip()['days'] == 5 and not copies(p), str([cl.trip()['name'], len(copies(p))]))
 
     # ---------- 5. 貼連結／配對 ----------
     def pair_path():
@@ -374,11 +374,11 @@ def run(br, base, check, out, only=''):
         check('編輯地點時對方更新 → 我寫的備註沒有不見', 'MY NOTE' in everywhere, 'note gone from trips+cloud; copies=%d commits=%s'%(len(copies(p)), p.evaluate('window.__commits')))
     @case
     def r01b_delete_place_dialog():
-        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [linkr()])
         p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='edit';b.dataset.id='p1';document.body.appendChild(b);b.click();b.remove()})()")
         cl.put(mk(at=now(), days=4), rev='h'); deliver(p); sub(p,'del'); p.wait_for_timeout(300)
-        cp = copies(p)
-        check('刪除地點的視窗開著時對方更新 → 她的留著、我刪過的在副本、有跳視窗', main(p)['days'] == 4 and len(cp) == 1 and not any(x['id'] == 'p1' for x in cp[0]['places']) and '衝突' in p.locator('#modalBody').inner_text(), str([main(p)['days'], len(cp)]))
+        p.wait_for_timeout(1700); gone = lambda t: not any(x['id'] == 'p1' for x in t['places'])
+        check('刪除地點的視窗開著時對方改天數 → 兩個都算數、沒有副本', main(p)['days'] == cl.trip()['days'] == 4 and gone(main(p)) and gone(cl.trip()) and not copies(p), str([main(p)['days'], len(copies(p))]))
     @case
     def r02_booking_dialog():
         bk=lambda **k: {**{'id':'book1','type':'hotel','title':'H','date':'2026-12-31','time':'','endDate':'','endTime':'','from':'','to':'','code':'','cost':0,'link':'','note':''},**k}
@@ -527,11 +527,11 @@ def run(br, base, check, out, only=''):
         check('還原版本時對方剛好更新 → 她的那份還在', cl.trip()['name']=='HERS' or copies(p), 'cloud=%s copies=%d inHist=%s'%(cl.trip()['name'],len(copies(p)),'HERS' in (p.evaluate("localStorage.getItem('tripmap.hist')")or'')))
     @case
     def g4_ask_day():
-        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [linkr()])
         p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='toDay';b.dataset.id='p1';document.body.appendChild(b);b.click();b.remove()})()")
         cl.put(mk(at=now(),name='HERS'),rev='h'); deliver(p); p.click('#modalBody [data-mact=d3]'); p.wait_for_timeout(1700)
         day = lambda t: next(x for x in t['places'] if x['id'] == 'p1')['day']
-        check('選「排到哪天」時對方更新 → 她的留著、我的在副本、有跳視窗', main(p)['name'] == 'HERS' and [day(t) for t in copies(p)] == [3] and '衝突' in p.locator('#modalBody').inner_text(), str([main(p)['name'], [day(t) for t in copies(p)]]))
+        check('選「排到哪天」時對方改名 → 兩個都算數、沒有副本', main(p)['name'] == cl.trip()['name'] == 'HERS' and day(main(p)) == day(cl.trip()) == 3 and not copies(p), str([main(p)['name'], [day(t) for t in copies(p)]]))
     @case
     def g5_tab_acct_vs_plain():
         KEN={'uid':'uid_ken','email':'ken@gmail.com','emailVerified':True,'providerData':[{'providerId':'google.com'}]}
@@ -911,6 +911,152 @@ def run(br, base, check, out, only=''):
         p.focus('#memInput'); p.keyboard.type('小'); cl.put(mk(name='H1', at=tms()), rev='h1'); deliver(p); p.keyboard.type('美'); p.keyboard.press('Enter'); p.wait_for_timeout(1700)
         cl.put({**cl.trip(),'name':'H2'}, at=tms(), rev='h2'); deliver(p)
         check('加入後又來更新 → 輸入框是空的、名字只加一次', p.input_value('#memInput')=='' and main(p)['members']==['我','小美'] and main(p)['name']=='H2' and not copies(p), str([p.input_value('#memInput'), main(p)['members'], main(p)['name']]))
+
+    # ---------- 自動合併（1.38）：兩台真的各自改、經過同一個雲端 ----------
+    def pair():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); a = device(cl, [linkr()]); b = device(cl, [linkr()])
+        for p in (a, b): p.evaluate("window.__auto=false")
+        return cl, a, b
+    def settle_all(cl, *ps):
+        for _ in range(3):
+            for p in ps: deliver(p)
+            ps[0].wait_for_timeout(1500)
+    note = lambda t, i: next(x for x in t['places'] if x['id'] == f'p{i}')['note']
+    @case
+    def a01_離線改不同地點():
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); edit(a, "t.places[0].note='手機'"); a.wait_for_timeout(300); edit(b, "t.places[1].note='電腦'"); b.wait_for_timeout(1700)
+        a.evaluate("window.__offline=false"); deliver(a); a.wait_for_timeout(300); toast = a.inner_text('#toast'); a.screenshot(path=f'{out}/72_merged.png'); settle_all(cl, a, b)
+        got = [[note(t, 1), note(t, 2)] for t in (cl.trip(), main(a), main(b))]
+        check('合併 1：離線改地點 A、對方改地點 B → 兩邊都有、沒有副本、有提示', got == [['手機', '電腦']] * 3 and not copies(a) and not copies(b) and '合併' in toast, str([got, len(copies(a)), toast]))
+    @case
+    def a02_同一個地點仍留副本():
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); edit(a, "t.places[0].note='手機'"); edit(b, "t.places[0].note='電腦'"); b.wait_for_timeout(1700)
+        a.evaluate("window.__offline=false"); deliver(a); a.wait_for_timeout(500)
+        check('合併 2：同一個地點都改 → 雲端當正本、這台的另存副本、跳視窗', note(cl.trip(), 1) == note(main(a), 1) == '電腦' and [note(t, 1) for t in copies(a)] == ['手機'] and '衝突' in a.locator('#modalBody').inner_text())
+        a.screenshot(path=f'{out}/73_conflict_same_place.png')
+    @case
+    def a03_排順序與加地點():
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); edit(a, "[2,1,0].forEach((k,i)=>{t.places[k].order=i})")
+        edit(b, "t.places.push(TripApp.C.sanitizePlace(Object.assign({},t.places[0],{id:'pnew',name:'甜點店',order:3})));t.places[1].note='要訂位'"); b.wait_for_timeout(1700)
+        a.evaluate("window.__offline=false"); settle_all(cl, a, b); q = "TripApp.C.dayStops(TripApp.trip(),1).map(p=>p.id)"; s = [p.evaluate(q) for p in (a, b)]
+        check('合併 3：我排順序、對方加地點又寫備註 → 都在、兩台順序一樣', s[0] == s[1] and [x for x in s[0] if x != 'pnew'] == ['p3', 'p2', 'p1'] and 'pnew' in s[0] and note(cl.trip(), 2) == '要訂位' and not copies(a), str([s, len(copies(a))]))
+    @case
+    def a04_推送途中又改():
+        cl, a, b = pair(); a.evaluate("window.__txDelay=900"); edit(a, "t.places[0].note='一'"); a.wait_for_timeout(1500); edit(a, "t.places[2].note='途中'"); a.wait_for_timeout(400)
+        a.evaluate("window.__offline=true;window.__txDelay=0"); a.wait_for_timeout(900); t = cl.trip(); t['days'] = 6; cl.put(t, at=tms() + 50, rev='h'); a.evaluate("window.__offline=false"); settle_all(cl, a, b)
+        check('合併 4：推送途中又改、對方接著改 → 途中那筆沒有不見', [note(cl.trip(), 1), note(cl.trip(), 3), cl.trip()['days']] == ['一', '途中', 6] and not copies(a), str([note(cl.trip(), 1), note(cl.trip(), 3), cl.trip()['days'], len(copies(a))]))
+    @case
+    def a05_分不出誰改的就留副本():
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); edit(a, "t.places[0].note='手機'"); cl.put(mk(at=tms(), days=5)); a.evaluate("window.__offline=false"); deliver(a); a.wait_for_timeout(400)
+        check('合併 5：對方是舊版 App → 不合併，兩份都留', main(a)['days'] == 5 and [note(t, 1) for t in copies(a)] == ['手機'])
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); edit(a, "t.places[0].note='手機'"); a.wait_for_timeout(400); a.evaluate("localStorage.removeItem('tripmap.last')"); cl.put(mk(at=tms(), days=5), rev='h')
+        a.reload(); a.wait_for_timeout(1500); deliver(a); a.wait_for_timeout(400)
+        check('合併 6：沒有上次同步的內容（剛從 1.37 更新）→ 不猜，兩份都留', main(a)['days'] == 5 and [note(t, 1) for t in copies(a)] == ['手機'], str([main(a)['days'], len(copies(a))]))
+    @case
+    def a06_關掉重開後仍能合併():
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); edit(a, "t.places[0].note='手機'"); a.wait_for_timeout(500); edit(b, "t.places[1].note='電腦'"); b.wait_for_timeout(1700)
+        a.reload(); a.wait_for_timeout(1500); settle_all(cl, a, b)
+        check('合併 7：離線改完關掉 App 再開 → 照樣合併', [note(cl.trip(), 1), note(cl.trip(), 2)] == ['手機', '電腦'] and not copies(a), str([note(cl.trip(), 1), note(cl.trip(), 2), len(copies(a))]))
+    @case
+    def f02_亂數改不同地方():
+        import random
+        for seed in [int(x) for x in os.environ.get('SEEDS', '1,2').split(',')]:
+            R = random.Random(seed + 100); cl = Cloud(); cl.put(mk(at=1000), rev='r0'); A = device(cl, [synced4(), OTHER3], pages=2); ps = A + [device(cl, [synced4(), OTHER3])]; toks = []; log = []
+            for p in ps: p.evaluate("window.__auto=false")
+            for n in range(24):
+                i = R.randrange(3); p = ps[i]; op = R.choice(['note', 'note', 'add', 'swap', 'deliver', 'deliver', 'offline', 'online', 'reload']); log.append(op + str(i))
+                if op in ('note', 'add', 'swap') and p.evaluate("TripApp.S.data.current") != ID: continue
+                k = f'<{i}{n}>'
+                if op == 'note': toks.append(k); edit(p, f"t.places[{R.randrange(3)}].note+='{k}'")
+                elif op == 'add': toks.append(k); edit(p, f"t.places.push(TripApp.C.sanitizePlace(Object.assign({{}},t.places[0],{{id:'q{i}x{n}',name:'{k}',note:'',day:{R.randrange(1, 4)},order:50}})))")
+                elif op == 'swap': edit(p, "TripApp.C.dayStops(t,1).reverse().forEach((x,j)=>{x.order=j})")
+                elif op == 'deliver': deliver(p)
+                elif op == 'reload': p.wait_for_timeout(300); p.reload(); p.wait_for_function("window.TripApp&&TripApp.S.data")
+                else: p.evaluate(f"window.__offline={'true' if op == 'offline' else 'false'}")
+                p.wait_for_timeout(R.choice([20, 150, 400, 1300]))
+            for p in ps: p.evaluate("window.__offline=false;window.dispatchEvent(new Event('online'))")
+            for _ in range(6):
+                for p in ps:
+                    for _k in range(6): p.evaluate("(document.querySelector('#modal [data-mact=close]')||document.querySelector('#modal [data-mact=ok]')||document.body).click()"); p.wait_for_timeout(20)
+                    deliver(p)
+                ps[0].wait_for_timeout(1500)
+            al = everywhere(cl, *ps); lost = [k for k in toks if k not in al]; view = lambda t: json.dumps(sorted([x['id'], x['note'], x['day'], x['order']] for x in t['places']), ensure_ascii=False)
+            same = {view(main(p)) for p in ps} | {view(cl.trip())}; incloud = sum(k in json.dumps(cl.trip(), ensure_ascii=False) for k in toks)
+            print(f'   亂數合併 {seed}：{len(toks)} 筆修改，{incloud} 筆在正本，副本 {len(copies(A[0]))}/{len(copies(ps[2]))}')
+            check(f'亂數合併 {seed}：每筆修改都還在、最後內容一致', not lost and len(same) == 1, str([lost, len(same), log]))
+            A[0].context.close(); ps[2].context.close()
+
+    # ---------- 獨立審查重現的情況（12/26） ----------
+    opened = lambda p, i='p1': p.evaluate("(i)=>{const b=document.createElement('button');b.dataset.act='edit';b.dataset.id=i;document.body.appendChild(b);b.click();b.remove()}", i)
+    st = lambda t: [t['name'], [(x['id'], x['note'], x['day']) for x in t['places']], t['days']]
+    @case
+    def x1_推送結果遺失後改回來():
+        for kind in ('note', 'add'):
+            cl, a, b = pair(); a.evaluate("window.__beforeResolve=()=>new Promise(()=>{});0")
+            edit(a, "t.places[0].note='打錯'" if kind == 'note' else "t.places.push(TripApp.C.sanitizePlace(Object.assign({},t.places[0],{id:'pnew',name:'誤加',order:9})))"); a.wait_for_timeout(1700)
+            a.evaluate("window.__offline=true"); edit(a, "t.places[0].note=''" if kind == 'note' else "t.places=t.places.filter(x=>x.id!=='pnew')"); a.wait_for_timeout(400)
+            deliver(b); b.wait_for_timeout(200); edit(b, "t.name='她改名'"); b.wait_for_timeout(1700)
+            a.reload(); a.wait_for_timeout(2500); settle_all(cl, a, b)
+            bad = main(a)['places'][0]['note'] == '打錯' or any(x['id'] == 'pnew' for x in main(a)['places'])
+            check('合併：' + kind + ' 推送後結果遺失、我改回來、她接著改 → 我的還原不能無聲消失', not bad or copies(a))
+    @case
+    def x2_視窗開著另一分頁推送_前一版是自己推的():
+        for own in (False, True):
+            cl = Cloud(); cl.put(mk(at=1000), rev='r0'); a, b = device(cl, [linkr()], pages=2)
+            if own: edit(a, "t.days=5"); a.wait_for_timeout(2500); deliver(a); deliver(b)
+            opened(b, 'p2'); b.fill('#eNote', 'B分頁'); edit(a, "t.places[0].note='A分頁'"); a.wait_for_timeout(2200)
+            c0 = note(cl.trip(), 1); deliver(b); sub(b, 'ok'); b.wait_for_timeout(2500); deliver(a); deliver(b); a.wait_for_timeout(1500)
+            t = cl.trip()
+            check(f'兩個分頁、前一版自己推的={own}：兩分頁都改 → 都還在', 'A分頁' in everywhere(cl, a, b) and 'B分頁' in everywhere(cl, a, b))
+    @case
+    def x3_舊版整份蓋過後新版接著改():
+        cl, a, b = pair(); edit(a, "t.places[0].note='A早先同步的'"); a.wait_for_timeout(1700); deliver(b)
+        a.evaluate("window.__offline=true"); edit(a, "t.places[2].note='A離線'"); a.wait_for_timeout(300)
+        cl.put(mk(at=tms(), days=5)); deliver(b); b.wait_for_timeout(300); edit(b, "t.name='她'"); b.wait_for_timeout(1700)
+        a.evaluate("window.__offline=false"); settle_all(cl, a, b)
+        check('合併：舊版 App 蓋掉後、新版接著改 → A 早先的備註不能無聲消失', 'A早先同步的' in everywhere(cl, a, b))
+    @case
+    def x4_合併後復原與安靜():
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); opened(a, 'p1'); sub(a, 'del'); a.wait_for_timeout(300); edit(b, "t.places[1].note='電腦'"); b.wait_for_timeout(1700)
+        a.evaluate("window.__offline=false"); deliver(a); a.wait_for_timeout(300); txt = a.inner_text('#toast'); settle_all(cl, a, b); n = [p.evaluate("window.__commits") for p in (a, b)]; settle_all(cl, a, b); n2 = [p.evaluate("window.__commits") for p in (a, b)]
+        check('合併：合併後不再互推', n == n2 and st(main(a)) == st(main(b)) == st(cl.trip()) and not copies(a), str([n, n2, txt]))
+    @case
+    def x5_空間滿():
+        cl, a, b = pair(); edit(a, "t.places[0].note='字'.repeat(1900);for(let i=0;i<300;i++)t.places.push(TripApp.C.sanitizePlace(Object.assign({},t.places[1],{id:'z'+i,note:'大'.repeat(1500)})))"); a.wait_for_timeout(3000)
+        sz = "Object.fromEntries(Object.keys(localStorage).map(k=>[k,localStorage[k].length]))"; print('   ', a.evaluate(sz))
+        a.evaluate("(()=>{let n=6e6;while(n>1000){try{localStorage.setItem('fill',(localStorage.fill||'')+'x'.repeat(n))}catch(e){n=Math.floor(n/2)}}})()")
+        edit(a, "t.places[0].note='';t.places[2].note='加長'.repeat(900)"); a.wait_for_timeout(500); print('   ', a.evaluate(sz), a.inner_text('#toast'))
+        a.wait_for_timeout(2500); edit(a, "t.places[1].note='最後一筆'"); a.wait_for_timeout(500); a.reload(); a.wait_for_timeout(1500); print('   ', a.evaluate(sz))
+        check('空間滿後重開還在', note(main(a), 2) == '最後一筆')
+    @case
+    def x6_帳號版合併():
+        KEN={'uid':'uid_ken','email':'ken@gmail.com','emailVerified':True,'providerData':[{'providerId':'google.com'}]}; ACCT={'acct':{'on':True,'auto':False,'asked':True,'uid':'uid_ken'}}
+        MEM=dict(owner='o',ownerEmail='o@x.com',members={'uid_ken':'ken@gmail.com','o':'o@x.com'},memberUids=['o','uid_ken'],memberEmails=['ken@gmail.com','o@x.com'])
+        cl=Cloud(); cl.put(mk(at=1000),rev='r',col='userTrips',**MEM); p=device(cl,[{**mk(at=1000),'acct':True,'syncBase':1000,'syncRev':'r','syncVia':'acct'}],settings=ACCT,user=KEN); p.wait_for_timeout(500)
+        p.evaluate("window.__offline=true"); edit(p, "t.places[0].note='我'"); p.wait_for_timeout(300); t=mk(at=tms()+5); t['places'][1]['note']='她'; cl.put(t,rev='h',col='userTrips',**MEM); p.evaluate("window.__offline=false"); deliver(p,'userTrips'); p.wait_for_timeout(2500)
+        t=cl.trip(col='userTrips'); check('合併：帳號版合併', [note(t,1),note(t,2)]==['我','她'] and not copies(p), str([note(t,1),note(t,2),len(copies(p))]))
+
+    @case
+    def x7_首次上傳蓋過後又接著改():
+        cl, a, b = pair(); edit(a, "t.places[0].note='A早先同步的'"); a.wait_for_timeout(1700); deliver(b)
+        a.evaluate("window.__offline=true"); edit(a, "t.places[2].note='A離線'"); a.wait_for_timeout(300)
+        cl.put(mk(at=tms(), name='另一台', line='L9'), rev='z1'); a.evaluate("window.__offline=false"); settle_all(cl, a, b)
+        check('合併：別台整份重新上傳後又改 → 早先的備註不能無聲消失', 'A早先同步的' in everywhere(cl, a, b))
+
+    @case
+    def y1_合併後接續代碼():
+        cl, a, b = pair(); a.evaluate("window.__offline=true"); edit(b, "t.places[1].note='電腦'"); b.wait_for_timeout(300); edit(a, "t.places[0].note='手機'"); a.wait_for_timeout(1700)
+        a.evaluate("window.__offline=false"); deliver(a); a.wait_for_timeout(200)
+        edit(b, "t.places[2].note='電腦2'"); a.wait_for_timeout(1700); b.wait_for_timeout(100)
+        settle_all(cl, a, b)
+        t = cl.trip()
+        check('合併後對方又改別處 → 照樣合併', not copies(a) and not copies(b) and [note(t, i) for i in (1, 2, 3)] == ['手機', '電腦', '電腦2'])
+    @case
+    def y3_送出兩項只還原一項():
+        cl, a, b = pair(); a.evaluate("window.__beforeResolve=()=>new Promise(()=>{});0")
+        edit(a, "t.places[0].note='打錯';t.places[0].day=2;t.places[0].order=0"); a.wait_for_timeout(1700); a.evaluate("window.__offline=true"); edit(a, "t.places[0].note=''"); a.wait_for_timeout(400)
+        deliver(b); edit(b, "t.name='她改名'"); b.wait_for_timeout(1700); a.reload(); a.wait_for_timeout(2500); settle_all(cl, a, b)
+        check('合併：只還原其中一項 → 不能無聲消失', note(main(a), 1) == '' or copies(a))
 
     for f in cases:
         if only and only not in f.__name__: continue
