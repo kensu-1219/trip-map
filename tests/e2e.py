@@ -985,7 +985,7 @@ with sync_playwright() as p:
       let mineCb=null, invCb=null;
       const fire=()=>setTimeout(()=>{const u=st.user;if(!u)return;
         if(mineCb)mineCb(Object.entries(st.docs).filter(([i,d])=>d.memberUids.includes(u.uid)).map(([id,d])=>({id,doc:clone(d),pending:false})),false);
-        if(invCb)invCb(Object.entries(st.docs).filter(([i,d])=>d.memberEmails.includes(u.email)&&!d.memberUids.includes(u.uid)).map(([id,d])=>({id,doc:clone(d)})));},0);
+        if(invCb)invCb(Object.entries(st.docs).filter(([i,d])=>d.memberEmails.includes(u.email)&&!d.memberUids.includes(u.uid)).map(([id,d])=>({id,name:JSON.parse(d.data).name,ownerEmail:d.ownerEmail})));},0);
       window.__FA={get st(){return st},set(fn){fn(st);sv();fire()},pushes:0,creates:0};
       const perm=()=>{const e=new Error('Missing or insufficient permissions.');e.code='permission-denied';return e};
       function wrap(real){
@@ -1003,7 +1003,7 @@ with sync_playwright() as p:
           cancelInvite:(id,e)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.cancelInvite(d,e)}),
           removeMember:(id,x)=>tx(id,(d,u)=>{if(d.owner!==u.uid)throw perm();return O.removeMember(d,x)}),
           join:(id)=>tx(id,(d,u)=>{if(!d.memberEmails.includes(u.email))throw perm();return O.join(d,u.uid,u.email)}),
-          leave:(id)=>tx(id,(d,u)=>O.leave(d,u.uid,u.email)),
+          leave:(id)=>tx(id,(d,u)=>O.leave(d,u.uid,u.email)), decline:(id)=>tx(id,(d,u)=>O.leave(d,u.uid,u.email)),
           remove:async(id)=>{const u=need();if(!st.docs[id]||st.docs[id].owner!==u.uid)throw perm();delete st.docs[id];sv();fire()},
           fetchOne:async(id)=>{if(!st.docs[id])throw perm();return clone(st.docs[id])},
           watchMine:(cb)=>{mineCb=cb;fire()}, watchInvites:(cb)=>{invCb=cb;fire()}, stopAll:()=>{mineCb=invCb=null}};
