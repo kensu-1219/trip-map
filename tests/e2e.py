@@ -1005,7 +1005,7 @@ with sync_playwright() as p:
           join:(id)=>tx(id,(d,u)=>{if(!d.memberEmails.includes(u.email))throw perm();return O.join(d,u.uid,u.email)}),
           leave:(id)=>tx(id,(d,u)=>O.leave(d,u.uid,u.email)),
           remove:async(id)=>{const u=need();if(!st.docs[id]||st.docs[id].owner!==u.uid)throw perm();delete st.docs[id];sv();fire()},
-          fetchOne:async(id)=>clone(st.docs[id]),
+          fetchOne:async(id)=>{if(!st.docs[id])throw perm();return clone(st.docs[id])},
           watchMine:(cb)=>{mineCb=cb;fire()}, watchInvites:(cb)=>{invCb=cb;fire()}, stopAll:()=>{mineCb=invCb=null}};
       }
       let v; Object.defineProperty(window,'TripAuth',{configurable:true,get(){return v},set(x){v=wrap(x)}});
@@ -1193,9 +1193,10 @@ with sync_playwright() as p:
       TripApp.S.data.current='{other}';TripApp.renderAll()}})()"""); gp.wait_for_timeout(300)
     ntr = gp.evaluate("TripApp.S.data.trips.length")
     gp.click('#btnShare'); gp.wait_for_selector('[data-mact=enableSync]'); gp.click('[data-mact=enableSync]'); gp.wait_for_timeout(300)
-    gp.evaluate(f"window.__deliver('{other}', false)"); gp.wait_for_timeout(600)
+    gp.evaluate(f"window.__deliver('{other}', false)"); gp.wait_for_timeout(300)
+    gp.click('#modal [data-mact=close]'); gp.wait_for_timeout(500)  # 分享視窗關掉才合併
     check('開啟同步時雲端已有不同內容 → 雲端那份不被蓋掉，這台的另存副本', gp.evaluate(f"window.__fb['{other}'].name") == '雲端另一個版本' and gp.evaluate("TripApp.S.data.trips.length") == ntr + 1)
-    gp.click('#modal [data-mact=close]') if gp.locator('#modal [data-mact=close]').count() else None
+    gp.evaluate("(document.querySelector('#modal [data-mact=ok]')||document.body).click()")
     check('同步保護：沒有 JavaScript 錯誤', not gerr, '; '.join(gerr[:3]))
     gctx.close()
 

@@ -178,7 +178,9 @@
   async function create(trip) {
     const u = need();
     if (!ops.validId(trip.id)) throw new Error('旅程代碼格式不對');
-    await col().doc(trip.id).set(ops.create(dataStr(trip), trip.updatedAt || now(), u.uid, u.email, ts()));
+    // 用交易送：斷線時會直接失敗，不會像一般寫入那樣排隊、很久以後才蓋上去
+    const body = ops.create(dataStr(trip), trip.updatedAt || now(), u.uid, u.email, ts());
+    await db.runTransaction(async (tx) => { tx.set(col().doc(trip.id), body); });
   }
   /** 推送內容（成員都可以）。updatedAt 照本機的寫（跟 App 記的一致；規則容許比伺服器快 10 分鐘） */
   async function push(trip) {
@@ -195,7 +197,7 @@
       const d = snap.data();
       const cur = d.updatedAt || 1;
       let remote = null; try { remote = JSON.parse(d.data); } catch (e) { /* 讀不出來：回報給 App，不覆蓋 */ }
-      if (!remote || cur !== expected || (remote.rev || '') !== (rev || '')) return { ok: false, remote, updatedAt: cur };
+      if (!remote || cur !== expected || !(typeof rev === 'function' ? rev(remote) : (remote.rev || '') === (rev || ''))) return { ok: false, remote, updatedAt: cur };
       tx.update(ref, body);
       return { ok: true };
     });

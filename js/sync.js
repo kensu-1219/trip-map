@@ -58,6 +58,8 @@
     });
   }
 
+  /** rev：版本碼，或「雲端這份是不是我根據的那一版」的判斷函式（舊版 App 推的沒有版本碼，要看內容） */
+  const sameRev = (remote, rev) => (typeof rev === 'function' ? rev(remote) : (remote.rev || '') === (rev || ''));
   /** 只在雲端還是「expected 時間＋rev 版本碼」那一版時才寫入（expected=0：雲端要真的沒有）；不是就不寫，回傳雲端現在的版本。
    *  防止一台很久沒收到更新的裝置，把舊行程整份蓋掉別人的修改。 */
   async function pushIf(trip, expected, rev) {
@@ -68,7 +70,7 @@
       if (snap.exists) {
         const cur = snap.data().updatedAt || 1;
         let remote = null; try { remote = JSON.parse(snap.data().data); } catch (e) { /* 讀不出來：回報給 App，不覆蓋 */ }
-        if (!remote || cur !== expected || (remote.rev || '') !== (rev || '')) return { ok: false, remote, updatedAt: cur };
+        if (!remote || cur !== expected || !sameRev(remote, rev)) return { ok: false, remote, updatedAt: cur };
       } else if (expected) return { ok: false, remote: null, updatedAt: 0 };
       tx.set(ref, { data: JSON.stringify(trip), updatedAt: trip.updatedAt, by: auth.currentUser ? auth.currentUser.uid : '' });
       return { ok: true };

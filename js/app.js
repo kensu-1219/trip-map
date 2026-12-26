@@ -21,11 +21,14 @@
   };
 
   /** 只存在這台的旗標（sanitizeTrip 不認得，也不上傳）：同步方式、同步基準、衝突副本 */
-  const SYNC_FLAGS = ['synced', 'acct', 'localOnly', 'syncBase', 'syncRev', 'syncVia', 'syncSent', 'conflictOf'];
+  const TRAIL_MAX = 400;
+  const SYNC_FLAGS = ['synced', 'acct', 'localOnly', 'syncBase', 'syncRev', 'syncVia', 'syncSent', 'syncTrail', 'modeAt', 'conflictOf'];
   function carryFlags(s, t) {
     s.synced = !!t.synced; if (t.acct) s.acct = true; if (t.localOnly) s.localOnly = true;
     if (typeof t.syncBase === 'number') s.syncBase = t.syncBase; else if (s.synced || s.acct) s.syncBase = -1; // 舊版存的：不知道根據雲端哪一版，內容不同就另存副本
     ['syncRev', 'syncVia', 'conflictOf'].forEach((k) => { if (t[k] && typeof t[k] === 'string') s[k] = t[k].slice(0, 40); });
+    if (Number.isFinite(t.modeAt)) s.modeAt = t.modeAt;
+    if (Array.isArray(t.syncTrail)) s.syncTrail = t.syncTrail.filter((x) => Number.isFinite(x)).slice(0, TRAIL_MAX);
     if (Array.isArray(t.syncSent)) s.syncSent = t.syncSent.filter((x) => typeof x === 'string' && x.length < 60).slice(0, 5);
     return s;
   }
@@ -37,18 +40,28 @@
       data.trips = d.trips.map((t) => { try { return carryFlags(C.sanitizeTrip(t), t); } catch (e) { return null; } }).filter(Boolean);
       data.current = d.current;
       data.flags = d.flags || {};
+      const del = data.flags.deleted || {}; data.trips = data.trips.filter((t) => !(del[t.id] > 0 && (t.updatedAt || 0) <= del[t.id])); // 已刪除，但別的分頁關掉前還沒清掉的
     }
-    if (!data.trips.length) data.trips.push(C.newTrip('我的第一趟旅程'));
+    data.settings.acct = data.settings.acct || {}; data.flags.acctHidden = data.flags.acctHidden || {}; // 先建好，才不會看起來像這個分頁改過，把別的分頁的登入蓋掉
+    if (!data.trips.length) data.trips.push(C.newTrip('我的第一趟旅程')); else data.trips.forEach((t) => { G.disk[t.id] = t.updatedAt; });
     if (!data.trips.find((t) => t.id === data.current)) data.current = data.trips[0].id;
     S.data = data;
+    G.raw = localStorage.getItem(STORE_KEY); keyBase(); data.trips.forEach((t) => { G.mode[t.id] = modeOf(t); });
   }
   let saveT = null, sweepT = null;
+  /** opts.trip＝改的是哪一趟（預設目前這趟；跑很久的工作中途可能已切到別趟） */
   function save(opts) {
-    const t = trip();
-    if (!opts || !opts.silent) t.updatedAt = Math.max(Date.now(), (t.updatedAt || 0) + 1); // 同行者時鐘比較快時，這台的修改仍算比較新
+    const t = (opts && opts.trip) || trip();
+    if (!opts || !opts.silent) {
+      // 只記寫進儲存過的版本（別的分頁只看得到那些），改很多次也記得住
+      if (!t.syncTrail) t.syncTrail = []; if (G.disk[t.id] === t.updatedAt) t.syncTrail = [t.updatedAt || 0].concat(t.syncTrail).slice(0, TRAIL_MAX); // 這份內容是從哪幾版改來的：分得出兩個分頁是接著改還是各改各的
+      t.updatedAt = Math.max(Date.now(), (t.updatedAt || 0) + 1); // 舊版 App 靠時間認新舊：對方時鐘比較快時也要比較大
+    }
+    stampModes();
     clearTimeout(saveT);
+    S.data.trips.forEach((x) => { if (!G.bury[x.id]) revive(x.id); }); // 還在清單裡＝匯入或復原回來的
     saveT = setTimeout(() => {
-      if (!LS.set(STORE_KEY, S.data)) { try { localStorage.removeItem('tripmap.hist'); } catch (e) { /* 照樣再試 */ } if (!LS.set(STORE_KEY, S.data)) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000); } // 空間不夠：先犧牲版本紀錄，行程優先
+      if (!writeStore()) { try { localStorage.removeItem('tripmap.hist'); } catch (e) { /* 照樣再試 */ } if (!writeStore()) toast('手機儲存空間不足，資料可能沒有存到。請匯出備份。', 6000); } // 空間不夠：先犧牲版本紀錄，行程優先
     }, 200);
     if (!opts || (!opts.fromRemote && !opts.localOnly)) {
       if (!opts || !opts.silent) histTick(t);
@@ -395,7 +408,7 @@
   function findPointAny(t, id) { return (S.ui.mpoints && S.ui.mpoints[id]) || origFind(t, id); }
 
   function setPick(mode) {
-    S.ui.pick = mode;
+    S.ui.pick = mode; if (!mode) settleSoon();
     const h = $('#pickHint');
     const text = { add: '點地圖新增地點', base: '點地圖設定住宿位置', a: '點地圖選起點', b: '點地圖選終點' }[mode] || (/^base:/.test(mode || '') ? '點地圖設定 Day ' + mode.split(':')[1] + ' 晚上的住宿' : /^air:/.test(mode || '') ? '點地圖設定機場位置' : '');
     h.hidden = !mode;
@@ -1181,6 +1194,7 @@
     S.ui.itin = { days, city: city.length >= 2 ? city : '', ok: 0, fail: [] };
     renderPanel();
   }
+  const doneWork = (t) => { if (--G.work[t.id] <= 0) delete G.work[t.id]; settleSoon(); };
   async function itinRun() {
     const it = S.ui.itin; if (!it || it.running) return;
     it.city = ($('#itinCity').value || '').trim().slice(0, 40);
@@ -1191,8 +1205,13 @@
     } else snapshot();
     const t = trip();
     t.days = Math.max(t.days, ...it.days.map((d) => d.day));
-    it.running = true; it.ok = 0; it.fail = [];
+    G.work[t.id] = (G.work[t.id] || 0) + 1; it.running = true; it.ok = 0; it.fail = []; it.err = false;
     renderAll();
+    try { await itinFill(t, it); } catch (e) { it.err = true; }
+    finally { it.running = false; it.done = true; save({ trip: t }); doneWork(t); renderAll(true); }
+    toast((it.err ? '查詢中途出錯，只建立一部分：' : '已建立行程：') + it.ok + ' 個地點' + (it.fail.length ? '，' + it.fail.length + ' 個找不到' : ''), 6000, target === 'new' ? null : undoAct);
+  }
+  async function itinFill(t, it) {
     let anchor = t.places.length ? C.centroid(t.places) : null;
     for (const d of it.days) {
       let order = C.dayStops(t, d.day).length;
@@ -1204,19 +1223,16 @@
         if (!res.length && q !== x.name) { try { res = await SV.geocode(x.name, { settings: settings(), near: anchor, silent: true }); } catch (e) { res = []; } }
         const pick = anchor ? res.find((r) => C.haversine(r, anchor) < 300000) : res[0];
         if (pick) {
-          const r = addPlaces([{ name: x.name, lat: pick.lat, lng: pick.lng, address: pick.address || '', cat: pick.cat || '', hoursWeek: pick.hoursWeek || null, url: pick.url || '' }], { silent: true, fit: false });
+          const r = addPlaces([{ name: x.name, lat: pick.lat, lng: pick.lng, address: pick.address || '', cat: pick.cat || '', hoursWeek: pick.hoursWeek || null, url: pick.url || '' }], { silent: true, fit: false, trip: t });
           const p = r.added[0] || r.places.find((pp) => C.haversine(pp, pick) < 80);
           if (p) { p.day = d.day; p.order = order++; p.locked = true; }
           it.ok++;
           if (!anchor) anchor = { lat: pick.lat, lng: pick.lng };
         } else it.fail.push(x.name);
-        save(); if (S.ui.tab === 'add') renderPanel(true);
+        save({ trip: t }); if (S.ui.tab === 'add') renderPanel(true);
       }
     }
     for (let k = 1; k <= t.days; k++) C.dayStops(t, k).forEach((s2, i) => { s2.order = i; });
-    it.running = false; it.done = true;
-    save(); renderAll(true);
-    toast('已建立行程：' + it.ok + ' 個地點' + (it.fail.length ? '，' + it.fail.length + ' 個找不到' : ''), 6000, target === 'new' ? null : undoAct);
   }
 
   /* ================= 附近搜尋 ================= */
@@ -1518,7 +1534,8 @@
 
   /* ================= 動作 ================= */
   function addPlaces(list, opts) {
-    const t = trip();
+    const t = (opts && opts.trip) || trip();
+    if (t !== trip()) { const r = C.mergePlaces(t.places, list); t.places = r.places; save({ trip: t }); return r; } // 查到一半已經切到別趟：加回原本那趟
     const r = C.mergePlaces(t.places, list);
     t.places = r.places;
     const toDay = S.ui.addDay && S.ui.addDay <= t.days ? S.ui.addDay : 0;
@@ -1707,7 +1724,8 @@
     if (S.ui.tab !== 'add') switchTab('add'); else renderPanel();
     const t = trip();
     const center = t.places.length ? C.centroid(t.places) : null;
-    for (const p of list) {
+    G.work[t.id] = (G.work[t.id] || 0) + 1;
+    try { for (const p of list) {
       try {
         const q = p.address ? p.name + ' ' + p.address : p.name;
         let res = await SV.geocode(q, { settings: settings(), near: center, silent: true });
@@ -1715,13 +1733,13 @@
         if (res.length) {
           // 有已知地點時，排除距離中心 300km 以外的同名結果
           const ok = center ? res.find((r) => C.haversine(r, center) < 300000) || null : res[0];
-          if (ok) addPlaces([{ ...p, lat: ok.lat, lng: ok.lng, address: p.address || ok.address }], { silent: true, fit: false });
+          if (ok) addPlaces([{ ...p, lat: ok.lat, lng: ok.lng, address: p.address || ok.address }], { silent: true, fit: false, trip: t });
           else geo.failed.push(p.name);
         } else geo.failed.push(p.name);
       } catch (e) { geo.failed.push(p.name); }
       geo.done++;
       if (S.ui.tab === 'add') renderPanel(true);
-    }
+    } } finally { doneWork(t); }
     renderMap(true);
   }
 
@@ -1871,7 +1889,7 @@
           if (hit && t[k] === b0) {
             const old = b0.name;
             setAirport(t, k, { name: aptLabel(hit), lat: hit.lat, lng: hit.lng, address: hit.name });
-            save(); renderAll();
+            save({ trip: t }); renderAll();
             toast((k === 'arrive' ? '去程' : '回程') + '機場「' + old + '」不是機場，已改成「' + aptLabel(hit) + '」，不對的話到行程設定更換', 8000);
             continue; // setAirport 會再排一次航廈校正
           }
@@ -2138,12 +2156,47 @@
    * - 推送用交易：雲端還是「這份內容自己的基準」那一版才寫入，所以分頁之間交換內容也不會蓋掉別人。
    * - 雲端換成別的版本：這台沒改過就換成雲端的；這台改過、或雲端的時間反而較舊，就兩份都留（這台的另存衝突副本）。
    * - 打開後還沒收到伺服器確認的版本之前，不推。 */
-  const G = { seen: new Set(), timer: {}, inflight: {}, hold: {}, past: {}, gen: {} };
+  const G = { seen: new Set(), timer: {}, inflight: {}, hold: {}, past: {}, gen: {}, later: {}, tab: {}, work: {}, fail: {}, born: {}, mode: {}, disk: {}, bury: {}, tabAt: {}, redo: [], ime: false, redraw: false, raw: null, base: { settings: {}, flags: {} } };
+  const modeOf = (t) => (t.acct ? 'acct' : t.synced ? 'link' : t.localOnly ? 'only' : '');
+  /** 有人正在編輯這趟（視窗開著、拖曳中、在地圖選點、批次查地點）：別處來的內容先放著，結束後再合併。
+   *  不然視窗裡的舊內容按儲存會蓋掉對方剛改的，或改到已經被換掉的物件而遺失 */
+  const busy = (t) => !!G.work[t.id] || (t.id === S.data.current && ((!$('#modal').hidden && !modalSticky) || !!S.ui.dragging || !!S.ui.pick));
+  /** 注音等輸入法正在選字：這時重畫會打斷輸入 */
+  const composing = () => G.ime && !!document.activeElement && $('#tabBody').contains(document.activeElement);
+  /** 別處來的更新要重畫：打到一半的字、游標、捲動位置都留著 */
+  function renderExt() {
+    if (composing()) { G.redraw = true; return; }
+    G.redraw = false;
+    const body = $('#tabBody'), st = body.scrollTop, act = document.activeElement;
+    const list = () => { const n = {}; return [...body.querySelectorAll('input, textarea, select')].map((el) => { const k = el.tagName + '|' + (el.id || JSON.stringify(el.dataset) + el.name + (/^(checkbox|radio)$/.test(el.type) ? '|' + el.value + (el.closest('[id]') || {}).id : '')); n[k] = (n[k] || 0) + 1; return [k + '|' + n[k], el]; }); };
+    const isDirty = (el) => (el.type === 'checkbox' || el.type === 'radio' ? el.checked !== el.defaultChecked : el.tagName === 'SELECT' ? [...el.options].some((o) => o.selected !== o.defaultSelected) : el.value !== el.defaultValue);
+    const old = list().filter(([, el]) => el.type !== 'file' && (el === act || isDirty(el))).map(([k, el]) => {
+      let sel = null; try { sel = [el.selectionStart, el.selectionEnd]; } catch (e) { /* 日期等欄位沒有游標 */ }
+      return { k, value: el.value, checked: el.checked, dirty: isDirty(el), focus: el === act, sel };
+    });
+    renderAll();
+    body.scrollTop = st;
+    const now = new Map(list());
+    old.forEach((o) => {
+      const el = now.get(o.k); if (!el) return;
+      if (o.dirty) { if (el.type === 'checkbox' || el.type === 'radio') el.checked = o.checked; else if (el.tagName !== 'SELECT' || [...el.options].some((x) => x.value === o.value)) el.value = o.value; }
+      if (!o.focus) return;
+      el.focus({ preventScroll: true });
+      if (o.sel && o.sel[0] != null) try { el.setSelectionRange(o.sel[0], o.sel[1]); } catch (e) { /* 同上 */ }
+      if (o.dirty && el.tagName !== 'SELECT') { // 還原的字離開欄位時瀏覽器不會發 change，要補，才會照平常那樣存起來
+        let sent = false; el.addEventListener('change', () => { sent = true; }, { once: true });
+        el.addEventListener('blur', () => { if (!sent && el.isConnected) el.dispatchEvent(new Event('change', { bubbles: true })); }, { once: true });
+      }
+    });
+  }
   const kindOf = (t) => (t.acct ? 'acct' : t.synced ? 'link' : '');
   const ver = (at, rev) => (at || 0) + '|' + (rev || '');
   const baseOf = (t) => (typeof t.syncBase === 'number' && (!t.syncVia || t.syncVia === kindOf(t)) ? t.syncBase : -1); // -1＝不知道根據哪一版
   const baseVer = (t) => ver(baseOf(t), t.syncRev);
   const dirty = (t) => (t.updatedAt || 0) !== baseOf(t);
+  /** 版本碼；舊版 App 推的沒有，用內容算一個 */
+  const revOf = (remote) => (remote ? (typeof remote.rev === 'string' && remote.rev) || '~' + hash(canon(remote)) : '');
+  const hash = (str) => [2166136261, 3339675911].map((seed) => { let x = seed; for (let i = 0; i < str.length; i++) x = Math.imul(x ^ str.charCodeAt(i), 16777619) >>> 0; return x.toString(36).padStart(7, '0'); }).join('');
   const didSend = (t, v) => (t.syncSent || []).includes(v); // v＝時間＋版本碼，兩個都要對
   function setBase(t, at, rev) {
     if (baseOf(t) >= 0 && baseVer(t) !== ver(at, rev)) (G.past[t.id] = G.past[t.id] || {})[baseVer(t)] = Date.now();
@@ -2163,57 +2216,107 @@
     G.timer[t.id] = setTimeout(() => pushNow(t), 1200);
   }
   async function pushNow(t) {
-    const id = t.id, kind = kindOf(t); delete G.timer[id];
+    const id = t.id; delete G.timer[id];
+    writeStore(); // 先把另一個分頁剛存的併進來，推的才是最新的
+    const kind = kindOf(t);
     if (!kind || !S.data.trips.includes(t) || (kind === 'acct' && !A.user) || !dirty(t)) return;
     if (G.inflight[id]) return; // 一次只推一個，推完會再看一次
     const at = t.updatedAt || 0, rev = C.uid(), base = baseOf(t), baseRev = t.syncRev || '';
+    const isBase = (remote) => (baseRev ? revOf(remote) === baseRev : !remote.rev);
     t.syncSent = [ver(at, rev)].concat(t.syncSent || []).slice(0, 5);
-    LS.set(STORE_KEY, S.data); // 先記下版本碼再推：推完馬上關掉、或回音先到別的分頁，也認得是自己的
+    writeStore(); // 先記下版本碼再推：推完馬上關掉、或回音先到別的分頁，也認得是自己的
     const body = Object.assign(cloudCopy(t), { rev });
     G.inflight[id] = rev; let again = false;
     try {
-      const go = kind === 'link' ? SY.init(settings().fbConfig).then(() => SY.pushIf(body, base, baseRev)) : TA().pushIf(body, base, baseRev);
-      const r = await Promise.race([go, new Promise((_, rej) => setTimeout(() => rej(new Error('逾時')), 30000))]);
-      delete G.inflight[id];
+      const r = await within(kind === 'link' ? SY.init(settings().fbConfig).then(() => SY.pushIf(body, base, isBase)) : TA().pushIf(body, base, isBase));
+      delete G.inflight[id]; delete G.fail[id];
       if (r.ok) {
         if (didSend(t, ver(at, rev))) { setBase(t, at, rev); if (kind === 'acct') A.remoteAt[id] = at; } // 途中內容被換掉的話，基準跟著新內容走
         save({ silent: true, localOnly: true }); pushBadge(t, kind, true); again = true;
       } else reconcile(t, r.remote, r.updatedAt, false, true); // 雲端已經是別的版本：照規則處理
-    } catch (e) { delete G.inflight[id]; pushBadge(t, kind, false); }
+    } catch (e) {
+      delete G.inflight[id]; pushBadge(t, kind, false);
+      const n = (G.fail[id] = (G.fail[id] || 0) + 1); // 失敗自動再試（間隔拉長，最多 6 次；之後等下次修改、上線或重開）
+      if (n <= 6) setTimeout(() => { if (S.data.trips.includes(t)) pushSoon(t); }, Math.min(60000, 1500 * 2 ** n));
+    }
     const h = G.hold[id]; delete G.hold[id];
     if (h) reconcile(t, h[0], h[1], false);
     if (again) pushSoon(t);
   }
+  const within = (p) => Promise.race([p, new Promise((_, rej) => setTimeout(() => rej(new Error('連線逾時')), 30000))]);
   /** 收到雲端的版本。remote＝行程物件（null＝雲端沒有）、R＝雲端 updatedAt；sure＝交易剛讀到的，一定是現況 */
   function reconcile(t, remote, R, fromCache, sure) {
     R = R || 0;
     if (remote ? typeof remote !== 'object' : R) { pushBadge(t, kindOf(t), false); return; } // 雲端那份讀不出來：不動它
-    if (fromCache) { if (remote && !dirty(t) && R > (t.updatedAt || 0)) applyRemote(t, remote, R); return; }
+    if (fromCache) { if (remote && !busy(t) && !dirty(t) && R > (t.updatedAt || 0)) applyRemote(t, remote, R); return; }
     if (G.inflight[t.id] && !sure) { G.hold[t.id] = [remote, R]; return; } // 正在推：等結果出來再一起看，才分得清是不是自己的回音
     G.seen.add(t.id);
-    if (!remote) { setBase(t, 0, ''); pushSoon(t); return; } // 雲端沒有這趟：補上去（交易會確認真的沒有）
-    const rev = typeof remote.rev === 'string' ? remote.rev : '', v = ver(R, rev), base = baseOf(t);
-    if (base >= 0 && v === baseVer(t)) {
-      if (dirty(t)) { pushSoon(t); return; }
-      if (rev || sameTrip(t, remote)) return; // 舊版 App 沒有版本碼：時間一樣也要看內容
-    } else {
-      const old = (G.past[t.id] || {})[v];
-      if (!sure && old && Date.now() - old < 15000) return; // 剛被取代的那一版，快照遲到而已
-      if (didSend(t, v)) { setBase(t, R, rev); save({ silent: true, localOnly: true }); pushSoon(t); return; } // 自己推的那一版
+    if (!remote) { delete G.later[t.id]; setBase(t, 0, ''); pushSoon(t); return; } // 雲端沒有這趟：補上去（交易會確認真的沒有）
+    const rev = revOf(remote), v = ver(R, rev), base = baseOf(t);
+    const old = (G.past[t.id] || {})[v];
+    if (!sure && old && v !== baseVer(t) && Date.now() - old < 15000) return; // 剛被取代的那一版，快照遲到而已
+    if (!sure && v !== baseVer(t) && !didSend(t, v) && Date.now() - (G.tabAt[t.id] || 0) < 15000) { recheck(t, remote, R); return; } // 基準剛從另一個分頁接過來：這可能是遲到的舊快照，問伺服器現況
+    delete G.later[t.id];
+    if (base >= 0 && base === R && (t.syncRev ? t.syncRev === rev : !remote.rev && (dirty(t) || sameTrip(t, remote)))) { // 雲端還是我根據的那一版
+      if (!t.syncRev && !dirty(t)) t.syncRev = rev;
+      pushSoon(t); return;
     }
-    if (sameTrip(t, remote)) { cancelPush(t); t.updatedAt = R; setBase(t, R, rev); save({ silent: true, localOnly: true }); return; }
-    if (dirty(t) || R <= base) { addCopy(t); histAdd(t, '衝突時這台的版本'); }
+    if (didSend(t, v)) { setBase(t, R, rev); save({ silent: true, localOnly: true }); pushSoon(t); return; } // 自己推的那一版
+    if (sameTrip(t, remote)) {
+      cancelPush(t); if (t.updatedAt !== R) t.syncTrail = [t.updatedAt || 0].concat(t.syncTrail || []).slice(0, TRAIL_MAX);
+      t.updatedAt = R; setBase(t, R, rev); save({ silent: true, localOnly: true }); return;
+    }
+    if (busy(t)) { G.later[t.id] = [remote, R, baseVer(t)]; return; }
+    const oldApp = !remote.rev && t.syncRev && t.syncRev[0] !== '~';
+    const over = remote.fresh && t.syncRev; // 別台「第一次上傳」蓋過我已經在雲端的那份（兩台同時上傳）：不是接著我的改
+    if (dirty(t) || R <= base || over) { addCopy(t); histAdd(t, '衝突時這台的版本'); }
     applyRemote(t, remote, R);
+    if (oldApp && t.id === S.data.current) toast('同行者的 App 是舊版，請他更新，才不會蓋掉你的修改', 8000);
   }
+  /** 向伺服器讀一次現況再處理；讀不到就用手上這份 */
+  async function recheck(t, remote, R, n) {
+    const kind = kindOf(t), was = baseVer(t) + '/' + t.updatedAt; let sure = false;
+    try {
+      const d = await within(kind === 'link' ? SY.init(settings().fbConfig).then(() => SY.fetchOnce(t.id)) : TA().fetchOne(t.id));
+      const r = kind === 'link' ? d : JSON.parse(d.data);
+      if (r && typeof r === 'object') { remote = r; R = (kind === 'link' ? r.updatedAt : d.updatedAt) || 0; sure = true; }
+    } catch (e) { /* 離線或沒權限 */ }
+    if (!kind || !S.data.trips.includes(t) || kindOf(t) !== kind) return; // 讀的途中停止同步或刪掉了
+    if (sure && baseVer(t) + '/' + t.updatedAt !== was && (n || 0) < 3) return recheck(t, remote, R, (n || 0) + 1); // 讀的途中這台又變了：讀到的可能已經舊了
+    if (!sure) delete G.tabAt[t.id];
+    reconcile(t, remote, R, false, sure && !G.inflight[t.id]);
+  }
+  /** 編輯結束：把剛才先放著的內容合併進來 */
+  function settle() {
+    let ch = false;
+    for (const id of Object.keys(G.bury)) { // 編輯途中被別的分頁刪掉
+      const t = S.data.trips.find((x) => x.id === id); if (t && busy(t)) continue;
+      const { del, at } = G.bury[id]; delete G.bury[id]; if (!t) continue;
+      tomb()[id] = del; ch = true;
+      if (t.updatedAt !== at) { revive(id); toast('「' + t.name + '」在另一個分頁被刪除；這裡剛改過，所以先留著', 8000); } else dropTrip(t);
+    }
+    for (const id of Object.keys(G.tab)) {
+      const t = S.data.trips.find((x) => x.id === id); if (t && busy(t)) continue;
+      const it = G.tab[id].it; delete G.tab[id];
+      if (t && mergeTab(t, it)) ch = true;
+    }
+    if (ch) { save({ silent: true, localOnly: true }); afterPull(); }
+    for (const id of Object.keys(G.later)) {
+      const t = S.data.trips.find((x) => x.id === id); if (t && busy(t)) continue;
+      const [remote, R, bv] = G.later[id]; delete G.later[id];
+      if (t && kindOf(t)) { if (baseVer(t) === bv) reconcile(t, remote, R, false, !G.inflight[id]); else recheck(t, remote, R); } // 期間基準已經往前走：手上這份可能舊了
+    }
+  }
+  const settleSoon = () => setTimeout(settle, 0); // 等按鈕的處理（含存檔）跑完再合併
   function applyRemote(t, remote, R) {
     const s = C.sanitizeTrip(remote);
-    histAdd(t, '收到同行者更新前', true);
+    histAdd(t, '收到同行者更新前', !didSend(t, baseVer(t))); // 這台自己推過的內容一定留一版（舊版 App 會整份蓋過去）
     cancelPush(t);
     putContent(t, s, Object.assign(keepFlags(t), { theme: t.theme || 'auto', updatedAt: R })); // 主題各台用自己的
-    setBase(t, R, remote.rev); delete t.syncSent; G.gen[t.id] = (G.gen[t.id] || 0) + 1;
+    setBase(t, R, revOf(remote)); delete t.syncSent; t.syncTrail = []; G.gen[t.id] = (G.gen[t.id] || 0) + 1;
     if (t.acct) A.remoteAt[t.id] = R;
     save({ silent: true, fromRemote: true });
-    if (t.id === S.data.current) { renderAll(); toast('同行者更新了行程'); } else renderTripSelect();
+    if (t.id === S.data.current) { renderExt(); toast('同行者更新了行程'); } else renderTripSelect();
     showConflicts();
   }
   /** 內容的標準寫法：只拿掉各台自己查的、各台自己選的，其他欄位（含以後新增的）全部要比 */
@@ -2231,14 +2334,13 @@
   const sameTrip = (a, b) => canon(a) === canon(b);
   /** 把這台的內容另存成衝突副本（只在這台）。代碼由內容算出來：兩個分頁各自處理同一個衝突時不會多一份 */
   function addCopy(t) {
-    const h = (seed) => { let x = seed; const s = t.id + '|' + t.updatedAt + '|' + canon(t); for (let i = 0; i < s.length; i++) x = Math.imul(x ^ s.charCodeAt(i), 16777619) >>> 0; return x.toString(36).padStart(7, '0'); };
-    const id = 'cf' + h(2166136261) + h(3339675911);
+    const id = 'cf' + hash(t.id + '|' + t.updatedAt + '|' + canon(t));
     if (!S.data.trips.some((x) => x.id === id)) {
       const d = new Date(t.updatedAt || Date.now()), p2 = (n) => String(n).padStart(2, '0');
       const copy = C.sanitizeTrip(JSON.parse(JSON.stringify(cloudCopy(t))));
       copy.id = id; copy.localOnly = true; copy.conflictOf = t.id; copy.theme = t.theme || 'auto'; copy.updatedAt = t.updatedAt;
       copy.name = t.name.replace(/（衝突副本 [^）]*）$/, '').slice(0, 70) + '（衝突副本 ' + (d.getMonth() + 1) + '/' + d.getDate() + ' ' + p2(d.getHours()) + ':' + p2(d.getMinutes()) + '）';
-      S.data.trips.push(copy);
+      S.data.trips.push(copy); revive(id);
     }
     const q = (S.data.flags.conflicts = S.data.flags.conflicts || []);
     if (!q.includes(id)) q.push(id);
@@ -2249,7 +2351,7 @@
     if (!q.length || !$('#modal').hidden) return;
     const copy = S.data.trips.find((t) => t.id === q[0]), org = S.data.trips.find((t) => t.id === copy.conflictOf);
     const done = () => { S.data.flags.conflicts = (S.data.flags.conflicts || []).filter((id) => id !== copy.id); save({ silent: true, localOnly: true }); closeModal(); };
-    openModal('<h3>行程有衝突</h3><p>「' + esc(org ? org.name : copy.name) + '」別人也改過，現在顯示雲端那份。</p><p>你在這台改的另存成：<br><b>' + esc(copy.name) + '</b></p><p class="muted small">副本只在這台，不會同步。</p>' +
+    openModal('<h3>行程有衝突</h3><p>「' + esc(org ? org.name : copy.name) + '」同時在別處也改過，兩份都留著。</p><p>這台改的另存成：<br><b>' + esc(copy.name) + '</b></p><p class="muted small">副本只在這台，不會同步。</p>' +
       '<div class="row gap end"><button class="btn" data-mact="see">看副本</button><button class="btn primary" data-mact="ok">知道了</button></div>', {
       ok: done, see: () => { done(); S.data.current = copy.id; save({ silent: true, localOnly: true }); renderAll(true); },
     }, true);
@@ -2258,27 +2360,133 @@
     const t = trip(); if (!t.conflictOf || kindOf(t)) return '';
     return '<div class="banner copybar">' + I('warn') + '<span>衝突副本，只在這台，不會同步</span>' + (S.data.trips.some((x) => x.id === t.conflictOf) ? '<button data-act="goMain">看正本</button>' : '') + '</div>';
   }
-  /** 另一個分頁存了資料（it）→ 併進這個分頁的 cur。回傳有沒有變 */
-  function mergeTab(cur, it) {
-    const newer = (it.updatedAt || 0) > (cur.updatedAt || 0), take = (flags) => {
-      if (dirty(cur)) histAdd(cur, '另一個分頁更新前', true);
-      cancelPush(cur); putContent(cur, it, Object.assign(keepFlags(it), flags)); G.gen[cur.id] = (G.gen[cur.id] || 0) + 1;
-    };
-    if (!kindOf(cur) || kindOf(cur) !== kindOf(it)) { if (newer) take(); return newer; }
-    const baseFlags = (x) => ({ syncBase: x.syncBase, syncRev: x.syncRev, syncVia: x.syncVia });
-    const itAhead = didSend(cur, baseVer(it)), curAhead = didSend(it, baseVer(cur)); // 一邊的基準就是另一邊推的那一版：同一條線
-    if ((it.updatedAt || 0) === (cur.updatedAt || 0) || baseVer(it) === baseVer(cur) || itAhead || curAhead) {
-      const sent = [...new Set((it.syncSent || []).concat(cur.syncSent || []))].slice(0, 5);
-      const useIt = baseVer(it) === baseVer(cur) || (itAhead && !curAhead) || (!itAhead && !curAhead && !dirty(it));
-      const b = baseFlags(useIt ? it : cur);
-      if (newer) take(b); else if (useIt) Object.assign(cur, b);
-      if (sent.length) cur.syncSent = sent;
-      return newer;
+  /** 同步方式：最後切換的為準（跟內容分開看，不然舊分頁一存檔就把同步關掉或打開）。回傳有沒有不同 */
+  function mergeMode(cur, it) {
+    if (modeOf(cur) === modeOf(it)) return false;
+    const d = (it.modeAt || 0) - (cur.modeAt || 0) || (it.updatedAt || 0) - (cur.updatedAt || 0);
+    const itWins = d ? d > 0 : modeOf(it) > modeOf(cur); // 完全分不出先後也要兩邊算出同一個答案，才不會互相改來改去
+    const src = itWins ? it : cur, dst = itWins ? cur : it;
+    if (!dst.syncVia && kindOf(dst)) dst.syncVia = kindOf(dst); // 換了雲端，原本的基準就不算數
+    MODE_KEYS.forEach((k) => { if (src[k] === undefined) delete dst[k]; else dst[k] = src[k]; });
+    if (itWins) {
+      G.mode[cur.id] = modeOf(cur); cancelPush(cur); G.seen.delete(cur.id);
+      if (cur.synced && !cur.acct) watchSoon(cur); else SY.stop(cur.id);
+      if (cur.acct) setTimeout(acctRefetch, 0);
     }
-    // 兩個分頁根據雲端不同的版本：基準較舊的那份改過就另存副本，留基準較新的
-    if (baseOf(it) <= baseOf(cur)) { if (!dirty(it) || sameTrip(it, cur)) return false; addCopy(it); return true; }
+    return true;
+  }
+  const MODE_KEYS = ['synced', 'acct', 'localOnly', 'modeAt'], BASE_KEYS = ['syncBase', 'syncRev', 'syncVia', 'syncSent'];
+  /** 另一個分頁存了資料（it）→ 併進這個分頁的 cur。回傳要不要再存一次 */
+  function mergeTab(cur, it) {
+    const before = baseVer(cur), known = baseOf(cur) >= 0;
+    let ch = mergeMode(cur, it);
+    if (mergeBody(cur, it)) ch = true;
+    if (baseVer(cur) !== before) { G.tabAt[cur.id] = Date.now(); if (known) (G.past[cur.id] = G.past[cur.id] || {})[before] = Date.now(); }
+    return ch;
+  }
+  function mergeBody(cur, it) {
+    const a = cur.updatedAt || 0, b = it.updatedAt || 0, from = (x, at) => (x.syncTrail || []).includes(at), kind = kindOf(cur);
+    let fwd = from(it, a), back = from(cur, b);
+    if (fwd && back) { fwd = b > a; back = a > b; }
+    const baseFlags = (x) => { const o = {}; ['syncBase', 'syncRev', 'syncVia'].forEach((k) => { if (x[k] !== undefined) o[k] = x[k]; }); return o; };
+    const take = (flags) => {
+      if (!fwd && (!kind || dirty(cur))) histAdd(cur, '另一個分頁更新前', true);
+      cancelPush(cur); putContent(cur, it, Object.assign(keepFlags(it), flags)); G.gen[cur.id] = (G.gen[cur.id] || 0) + 1; G.disk[cur.id] = cur.updatedAt;
+      return true;
+    };
+    const keep = () => a !== b; // 留這個分頁的：儲存裡那份不一樣就再寫一次
+    const sameLine = a === b || fwd || back, sameBase = baseVer(it) === baseVer(cur) || didSend(cur, baseVer(it)) || didSend(it, baseVer(cur));
+    if (sameLine || sameBase || !kind) {
+      const flags = baseFlags(baseOf(it) > baseOf(cur) ? it : cur); // 同一條線上，基準走得比較前面的為準
+      const sent = [...new Set((it.syncSent || []).concat(cur.syncSent || []))].slice(0, 5); if (sent.length) flags.syncSent = sent;
+      let useIt = fwd || (!back && b > a), ch = false;
+      if (!sameLine) { // 兩個分頁各改各的
+        if (kind && dirty(cur) !== dirty(it)) useIt = dirty(it); // 只有一邊改過
+        else if (cur.syncTrail && it.syncTrail && (!kind || dirty(cur)) && !sameTrip(cur, it)) { addCopy(useIt ? cur : it); ch = true; }
+      }
+      if (useIt) return take(flags);
+      Object.assign(cur, flags); return ch || keep();
+    }
+    // 根據雲端不同的版本：基準較舊的那份改過就另存副本，留基準較新的
+    const d = baseOf(it) - baseOf(cur);
+    if (d ? d < 0 : baseVer(it) < baseVer(cur)) { if (dirty(it) && !sameTrip(it, cur)) addCopy(it); return true; }
     if (dirty(cur) && !sameTrip(it, cur)) addCopy(cur);
-    take(); return true;
+    return take();
+  }
+  const watchSoon = (t) => { const fb = settings().fbConfig; if (fb) SY.init(fb).then(() => { if (t.synced && !t.acct) watchTrip(t); }).catch(() => {}); };
+
+  /* ---------- 多個分頁共用一份儲存：寫入前先讀回來合併 ---------- */
+  const keyBase = () => ['settings', 'flags'].forEach((w) => { G.base[w] = {}; Object.keys(S.data[w]).forEach((k) => { G.base[w][k] = JSON.stringify(S.data[w][k]); }); });
+  /** 記下同步方式什麼時候換的 */
+  function stampModes() { S.data.trips.forEach((t) => { const m = modeOf(t); if (G.mode[t.id] !== undefined && G.mode[t.id] !== m) t.modeAt = Math.max(Date.now(), (t.modeAt || 0) + 1); G.mode[t.id] = m; }); }
+  /** 刪除紀錄 flags.deleted：正＝刪除時間、負＝又加回來的時間。不記的話，開著的另一個分頁會把刪掉的旅程存回來 */
+  const tomb = () => (S.data.flags.deleted = S.data.flags.deleted || {});
+  // 時間只會往前：行程時間可能比這台時鐘快（對方時鐘快），刪除時間也要比它晚才算數
+  const bury = (ts) => ts.forEach((t) => { tomb()[t.id] = Math.max(Date.now(), t.updatedAt || 0, Math.abs(tomb()[t.id] || 0) + 1); delete G.disk[t.id]; });
+  function revive(id) { if (tomb()[id] > 0) tomb()[id] = -Math.max(Date.now(), tomb()[id] + 1); }
+  /** 把一趟從這個分頁的清單拿掉（刪除紀錄已經有了） */
+  function dropTrip(t) {
+    cancelPush(t); SY.stop(t.id); delete G.disk[t.id]; S.data.trips = S.data.trips.filter((x) => x !== t);
+    if (!S.data.trips.length) S.data.trips.push(C.newTrip('我的旅程'));
+    if (!trip()) S.data.current = S.data.trips[0].id;
+  }
+  /** 把儲存裡（別的分頁寫的）內容併進來。回傳有沒有變 */
+  function pullTabs(raw) {
+    if (!raw || raw === G.raw) return false;
+    let inc; try { inc = JSON.parse(raw); } catch (e) { return false; }
+    if (!inc || !Array.isArray(inc.trips)) return false;
+    G.raw = raw; let ch = false;
+    // 設定與旗標逐項看：這個分頁沒動過、別的分頁改了的，用別的分頁的
+    for (const w of ['settings', 'flags']) {
+      for (const k of Object.keys(inc[w] || {})) {
+        if (w === 'flags' && k === 'deleted') continue;
+        const theirs = JSON.stringify(inc[w][k]), was = G.base[w][k];
+        if (theirs !== was && JSON.stringify(S.data[w][k]) === was) { S.data[w][k] = inc[w][k]; if (w === 'settings') ch = true; }
+        G.base[w][k] = theirs;
+      }
+    }
+    const del = tomb();
+    Object.entries((inc.flags || {}).deleted || {}).forEach(([id, at]) => { if (Number.isFinite(at) && Math.abs(at) > Math.abs(del[id] || 0)) del[id] = at; });
+    Object.keys(del).sort((x, y) => Math.abs(del[y]) - Math.abs(del[x])).slice(200).forEach((id) => delete del[id]);
+    const gone = [];
+    S.data.trips.forEach((t) => {
+      if (!(del[t.id] > 0)) return;
+      if ((t.updatedAt || 0) > del[t.id]) revive(t.id); // 刪除之後這個分頁又改過：留著
+      else if (busy(t)) { G.bury[t.id] = G.bury[t.id] || { del: del[t.id], at: t.updatedAt }; delete del[t.id]; } // 正在編輯：關掉視窗再決定
+      else gone.push(t);
+    });
+    for (const x of inc.trips) {
+      let it; try { it = carryFlags(C.sanitizeTrip(x), x); } catch (e) { continue; }
+      const cur = S.data.trips.find((t) => t.id === it.id);
+      if (!cur) {
+        if (del[it.id] > 0) { if ((it.updatedAt || 0) <= del[it.id]) continue; revive(it.id); }
+        // 兩個分頁各自建了一趟空白旅程：還沒存過的那趟不要了
+        const blank = S.data.trips.find((t) => G.disk[t.id] === undefined && S.data.trips.length === 1 && !t.places.length && !kindOf(t) && !t.syncTrail && /^我的(第一趟)?旅程$/.test(t.name) && !busy(t));
+        if (blank) { S.data.trips = []; S.data.current = it.id; }
+        S.data.trips.push(it); G.disk[it.id] = it.updatedAt; G.mode[it.id] = modeOf(it); ch = true; if (it.synced && !it.acct) watchSoon(it);
+      } else if (busy(cur)) { mergeMode(cur, it); G.tab[it.id] = { it, at: cur.updatedAt, base: baseVer(cur) }; }
+      else if (mergeTab(cur, it)) ch = true;
+    }
+    if (gone.length) { gone.forEach(dropTrip); ch = true; }
+    return ch;
+  }
+  function afterPull() { renderTripSelect(); renderExt(); S.data.trips.forEach(pushSoon); showConflicts(); }
+  function writeStore() {
+    let raw = null; try { raw = localStorage.getItem(STORE_KEY); } catch (e) { /* 讀不到就直接寫 */ }
+    if (pullTabs(raw)) setTimeout(afterPull, 0);
+    // 還沒合併（視窗開著）而這邊也沒改過的，寫別的分頁那份，不要用舊的蓋掉
+    const trips = S.data.trips.map((t) => {
+      const w = G.tab[t.id]; if (!w || w.at !== t.updatedAt) return t;
+      const o = Object.assign({}, w.it); // 內容用對方的；同步開關、基準這邊動過就用這邊的
+      MODE_KEYS.concat(w.base === baseVer(t) ? [] : BASE_KEYS).forEach((k) => { if (t[k] === undefined) delete o[k]; else o[k] = t[k]; });
+      return o;
+    });
+    const flags = Object.assign({}, S.data.flags, { deleted: Object.assign({}, S.data.flags.deleted) });
+    Object.keys(G.bury).forEach((id) => { flags.deleted[id] = G.bury[id].del; }); // 還沒處理完的刪除也要留紀錄
+    const str = JSON.stringify(Object.assign({}, S.data, { trips, flags }));
+    try { localStorage.setItem(STORE_KEY, str); } catch (e) { return false; }
+    S.data.trips.forEach((t, i) => { if (trips[i] === t) G.disk[t.id] = t.updatedAt; });
+    G.raw = str; keyBase(); return true;
   }
 
   /* ---------- 版本紀錄：每趟在這台留最近 10 個版本，可以一鍵回去 ---------- */
@@ -2404,7 +2612,7 @@
         if (acctHidden()[id]) continue;
         try {
           const t = C.sanitizeTrip(JSON.parse(doc.data)); t.id = id; t.acct = true; t.theme = 'auto'; t.updatedAt = doc.updatedAt || 0;
-          setBase(t, t.updatedAt, JSON.parse(doc.data).rev); if (!fromCache) G.seen.add(id);
+          setBase(t, t.updatedAt, revOf(JSON.parse(doc.data))); revive(id); if (!fromCache) G.seen.add(id);
           S.data.trips.push(t); added++;
         } catch (e) { /* 壞掉的就略過 */ }
         continue;
@@ -2420,7 +2628,7 @@
     }
     // 伺服器確認過的清單裡沒有的：被移除、退出或刪除了。副本留在這台，不再同步
     if (!fromCache && list.length < 100) {
-      const gone = S.data.trips.filter((x) => x.acct && !seen.has(x.id));
+      const gone = S.data.trips.filter((x) => x.acct && !seen.has(x.id) && !G.inflight[x.id] && Date.now() - (G.born[x.id] || 0) > 10000); // 剛上傳的，清單可能還沒跟上
       gone.forEach((x) => { x.acct = false; x.localOnly = true; delete A.docs[x.id]; }); // localOnly：不要再被自動備份成自己的
       if (gone.length) toast('「' + gone[0].name + '」' + (gone.length > 1 ? '等 ' + gone.length + ' 趟' : '') + '已不在你的帳號裡（被移除或已刪除），這台的副本保留著', 7000);
       Object.keys(A.docs).forEach((id) => { if (!seen.has(id)) delete A.docs[id]; });
@@ -2450,20 +2658,20 @@
     }
     if (t.acct) return true; // 清單回來時已經接上了
     const wasSynced = t.synced, wasOnly = t.localOnly, oldId = t.id, wasCur = S.data.current === t.id;
-    const reId = () => { t.id = C.uid(); if (wasCur) S.data.current = t.id; };
+    const reId = () => { bury([t]); t.id = C.uid(); G.mode[t.id] = modeOf(t); if (wasCur) S.data.current = t.id; };
     const offline = (e) => navigator.onLine === false || /unavailable|offline|network|deadline/i.test(((e && e.code) || '') + ' ' + ((e && e.message) || ''));
     const on = () => { if (wasSynced) { t.synced = false; cancelPush(t); SY.stop(t.id); } t.acct = true; delete t.localOnly; delete acctHidden()[t.id]; };
     const send = async () => { // 回傳前又改過的話，基準只算到送出的那一版
       const at = t.updatedAt || 0, rev = C.uid(), id = t.id;
       t.syncSent = [ver(at, rev)].concat(t.syncSent || []).slice(0, 5); G.inflight[id] = rev;
-      try { await TA().create(Object.assign(cloudCopy(t), { rev })); } finally { delete G.inflight[id]; }
+      try { await within(TA().create(Object.assign(cloudCopy(t), { rev, fresh: 1 }))); } finally { delete G.inflight[id]; }
       if (didSend(t, ver(at, rev))) setBase(t, at, rev);
-      A.remoteAt[id] = at; G.seen.add(id); delete G.hold[id];
+      A.remoteAt[id] = at; G.seen.add(id); G.born[id] = Date.now(); delete G.hold[id]; pushSoon(t);
     };
     try {
       if (!TA().ops.validId(t.id)) reId(); // 舊資料可能有大寫代碼
       let d = null;
-      try { d = await TA().fetchOne(t.id); } catch (e) { if (offline(e)) throw e; } // 讀不到＝雲端沒有我的這一趟
+      try { d = await TA().fetchOne(t.id); } catch (e) { if (offline(e) || !(isPerm(e) || /not-found|找不到/.test((e.code || '') + e.message))) throw e; } // 沒權限讀＝雲端沒有我的這一趟
       if (t.acct) return true;
       if (d && (d.memberUids || []).includes(A.user.uid)) { // 雲端已經有我的這一趟：接回去，內容不同就另存副本，不蓋雲端
         let remote = null; try { remote = JSON.parse(d.data); } catch (e) { /* 讀不出來：不動雲端 */ }
@@ -2480,7 +2688,7 @@
       if (!quiet) toast('已上傳「' + t.name + '」到你的帳號');
       return true;
     } catch (e) {
-      delete t.acct; if (wasOnly) t.localOnly = true; t.id = oldId; if (wasCur) S.data.current = oldId;
+      delete t.acct; if (wasOnly) t.localOnly = true; if (t.id !== oldId) { t.id = oldId; revive(oldId); } if (wasCur) S.data.current = oldId;
       if (wasSynced) { t.synced = true; watchTrip(t); }
       save({ silent: true }); renderTripSelect(); updateBadge();
       if (!quiet) toast('上傳失敗：' + acctErrText(e), 6000);
@@ -2592,7 +2800,7 @@
     try { await TA().signOut(); } catch (e) { /* 照樣登出本機狀態 */ }
     acctSettings().on = false; acctSettings().asked = false;
     if (wipe) {
-      S.data.trips = S.data.trips.filter((t) => !t.acct);
+      bury(S.data.trips.filter((t) => t.acct)); S.data.trips = S.data.trips.filter((t) => !t.acct);
       if (!S.data.trips.length) S.data.trips.push(C.newTrip('我的旅程'));
       if (!S.data.trips.some((t) => t.id === S.data.current)) S.data.current = S.data.trips[0].id;
     }
@@ -2857,8 +3065,8 @@
           cur.synced = true; delete cur.localOnly; got.push(cur); watchTrip(cur); reconcile(cur, raw, raw.updatedAt, false); continue;
         }
         const remote = C.sanitizeTrip(raw);
-        remote.id = id; remote.synced = true; remote.theme = 'auto'; setBase(remote, remote.updatedAt, raw.rev); // 不沿用對方的主題配色
-        S.data.trips.push(remote); watchTrip(remote); got.push(remote);
+        remote.id = id; remote.synced = true; remote.theme = 'auto'; setBase(remote, remote.updatedAt, revOf(raw)); // 不沿用對方的主題配色
+        S.data.trips.push(remote); revive(id); watchTrip(remote); got.push(remote);
       } catch (e) { bad.push(id); }
     }
     if (!got.length) { modalMsg('無法加入共用行程', bad.length ? '找不到這些旅程，可能電腦那邊已停止同步。' : ''); return false; }
@@ -2954,6 +3162,7 @@
   function settingsModal() {
     const s = settings(), t = trip();
     const nPl = t.places.length, nIn = t.places.filter((p) => p.day > 0).length;
+    const form = () => ({ name: $('#sName').value, cur: $('#sCur').value, key: $('#sKey').value, fb: $('#sFb').value, nav: $('#sNav').value, photos: $('#sPhotos').checked, tiles: $('#sTiles').value, theme: ($('#modalBody .themeopt.on') || { dataset: {} }).dataset.theme });
     openModal('<h3>設定</h3>' +
       '<div id="sSummary" class="muted" style="font-size:13px;margin:4px 0 -4px">' + (t.days | 0) + ' 天 · ' + nPl + ' 個地點 · 已排入 ' + nIn + ' 個</div>' +
       '<button class="opt-row" data-act="openWish" style="margin-top:10px"><span class="opt-ic">' + I('wish') + '</span><span class="opt-t"><b>許願給 Claude</b><small>想改什麼直接寫，自動修改上線</small></span><span class="opt-go">' + I('next') + '</span></button>' +
@@ -2995,22 +3204,23 @@
         m.innerHTML = html;
       },
       ok: async () => {
+        const f = form(), chg = (k) => f[k] !== f0[k]; // 只寫這次改過的欄位：視窗開著時別的分頁或同行者可能改了其他的
         const tripKey = () => JSON.stringify([t.name, t.currency || '']); // 設定視窗裡會改到行程本身的欄位（主題除外）
         const before = tripKey();
-        t.name = $('#sName').value.trim().slice(0, 100) || t.name;
-        const thSel = $('#modalBody .themeopt.on'); if (thSel) t.theme = thSel.dataset.theme;
-        t.currency = ($('#sCur').value || '').trim().slice(0, 5);
+        if (chg('name')) t.name = f.name.trim().slice(0, 100) || t.name;
+        const thSel = $('#modalBody .themeopt.on'); if (thSel && chg('theme')) t.theme = thSel.dataset.theme;
+        if (chg('cur')) t.currency = ($('#sCur').value || '').trim().slice(0, 5);
         const newKey = C.cleanKey($('#sKey').value);
-        if (newKey !== s.gkey) { s.gkey = newKey; s.gkeyAt = Date.now(); S.requested.clear(); S.legs = {}; }
-        s.photos = $('#sPhotos').checked;
-        s.navApp = $('#sNav').value;
+        if (chg('key') && newKey !== s.gkey) { s.gkey = newKey; s.gkeyAt = Date.now(); S.requested.clear(); S.legs = {}; }
+        if (chg('photos')) s.photos = f.photos;
+        if (chg('nav')) s.navApp = f.nav;
         const fbText = $('#sFb').value.trim();
-        if (fbText) {
+        if (!chg('fb')) { /* 沒動過 */ } else if (fbText) {
           const cfg = SY.parseConfig(fbText);
           if (!cfg) { $('#fbMsg').innerHTML = I('warn') + ' 看不懂這段設定，需要包含 apiKey 和 projectId'; return; }
           s.fbConfig = cfg;
         } else s.fbConfig = null;
-        if (s.tiles !== $('#sTiles').value) { s.tiles = $('#sTiles').value; setTiles(); }
+        if (chg('tiles') && s.tiles !== f.tiles) { s.tiles = $('#sTiles').value; setTiles(); }
         // 只換主題：存在這台就好，不更新時間、不推給同行者
         closeModal(); save(tripKey() === before ? { silent: true, localOnly: true } : undefined); renderAll(); startSync();
       },
@@ -3020,7 +3230,7 @@
         const d = t.acct && A.user ? A.docs[t.id] : null;
         const gone = () => {
           SY.stop(t.id); cancelPush(t);
-          S.data.trips = S.data.trips.filter((x) => x !== t);
+          bury([t]); S.data.trips = S.data.trips.filter((x) => x !== t);
           if (!S.data.trips.length) S.data.trips.push(C.newTrip('我的旅程'));
           S.data.current = S.data.trips[0].id; closeModal(); save({ silent: true }); renderAll(true); // silent：不要把切過去的那趟當成有修改推上去
         };
@@ -3041,6 +3251,7 @@
       help: () => helpModal(),
       clearCache: () => { SV.clearRouteCache(); S.legs = {}; S.requested.clear(); toast('已清除'); renderAll(); },
     });
+    const f0 = form();
     acctPreload();
   }
 
@@ -3058,7 +3269,7 @@
     if (scanStop) scanStop();
     // 視窗裡有相機畫面（掃 QR code）就先把相機關掉
     document.querySelectorAll('#modalBody video').forEach((v) => { try { (v.srcObject && v.srcObject.getTracks ? v.srcObject.getTracks() : []).forEach((tr) => tr.stop()); v.srcObject = null; } catch (e) { /* 已關 */ } });
-    const hadTheme = !!$('#modalBody .themepick'); $('#modal').hidden = true; $('#modalBody').innerHTML = ''; modalActs = {}; modalSticky = false; setTimeout(showConflicts, 0); if (hadTheme) { applyTheme(); renderMap(false); } }
+    const hadTheme = !!$('#modalBody .themepick'); $('#modal').hidden = true; $('#modalBody').innerHTML = ''; modalActs = {}; modalSticky = false; setTimeout(() => { settle(); showConflicts(); }, 0); if (hadTheme) { applyTheme(); renderMap(false); } }
   function modalMsg(title, html) { openModal('<h3>' + title + '</h3><p>' + html + '</p><div class="row end"><button class="btn primary" data-mact="close">好</button></div>'); }
   function askText(title, label, def, cb) {
     openModal('<h3>' + esc(title) + '</h3><label class="lbl">' + esc(label) + '</label><input id="askIn" value="' + esc(def) + '"><div class="row gap end"><button class="btn" data-mact="close">取消</button><button class="btn primary" data-mact="ok">確定</button></div>',
@@ -3090,7 +3301,7 @@
     const restored = JSON.parse(u.json);
     // 之後收到過同行者（或另一個分頁）的內容：整份復原會把對方的修改一起拿掉，改請他用版本紀錄
     if (i >= 0 && (G.gen[u.id] || 0) !== u.gen) { toast('同行者剛更新過，不能直接復原。可到「分享 → 版本紀錄」找回', 7000); return; }
-    if (i >= 0) { const c = S.data.trips[i]; putContent(c, restored, Object.assign(keepFlags(c), { updatedAt: c.updatedAt })); } else S.data.trips.push(restored);
+    if (i >= 0) { const c = S.data.trips[i]; putContent(c, restored, Object.assign(keepFlags(c), { updatedAt: c.updatedAt })); } else { S.data.trips.push(restored); revive(restored.id); }
     S.data.current = u.id; save(); renderAll(); toast('已復原');
   }
   const undoAct = { label: '復原', fn: undo };
@@ -3207,7 +3418,7 @@
       e.preventDefault();
     }, { passive: false });
     const end = () => {
-      S.ui.dragging = false;
+      S.ui.dragging = false; settleSoon();
       if (!dg) return;
       const { from, to, id } = dg;
       dg.row.style.transform = ''; dg.row.classList.remove('dragging');
@@ -3277,19 +3488,17 @@
     document.addEventListener('dragover', (e) => { e.preventDefault(); });
     // 另一個分頁（例如書籤按鈕開的）改了資料 → 這個分頁跟著更新，避免舊分頁之後存檔把它蓋掉
     window.addEventListener('storage', (e) => {
-      if (e.key !== STORE_KEY || !e.newValue) return;
-      let inc; try { inc = JSON.parse(e.newValue); } catch (x) { return; }
-      if (!inc || !Array.isArray(inc.trips)) return;
-      // 每趟各自合併（mergeTab）：根據同一版的，新的贏；根據不同版的，兩份都留。只在這個分頁有的旅程保留
-      let changed = false;
-      for (const raw of inc.trips) {
-        let it; try { it = carryFlags(C.sanitizeTrip(raw), raw); } catch (x) { continue; }
-        const i = S.data.trips.findIndex((x) => x.id === it.id);
-        if (i < 0) { S.data.trips.push(it); changed = true; if (it.synced && settings().fbConfig) SY.init(settings().fbConfig).then(() => watchTrip(it)).catch(() => {}); }
-        else if (mergeTab(S.data.trips[i], it)) { changed = true; pushSoon(S.data.trips[i]); }
-      }
-      if (changed) { save({ silent: true, localOnly: true }); renderTripSelect(); renderAll(); showConflicts(); }
+      if (e.key !== STORE_KEY) return;
+      if (!pullTabs(e.newValue)) return;
+      const now = Date.now(); G.redo = (G.redo || []).filter((x) => now - x < 10000); // 保險：10 秒內最多回寫 10 次，兩個分頁不會互相寫個不停
+      if (G.redo.length < 10) { G.redo.push(now); save({ silent: true, localOnly: true }); }
+      afterPull();
     });
+    const imeEnd = () => { G.ime = false; if (G.redraw) setTimeout(renderExt, 0); };
+    $('#tabBody').addEventListener('compositionstart', () => { G.ime = true; });
+    $('#tabBody').addEventListener('compositionend', imeEnd);
+    $('#tabBody').addEventListener('focusout', imeEnd);
+    window.addEventListener('online', () => { G.fail = {}; S.data.trips.forEach(pushSoon); });
     // 許願表單：打字當下就記住（面板重畫也不會清掉）
     document.addEventListener('input', (e) => {
       if (e.target.id === 'wTitle') S.ui.wishTitle = e.target.value;

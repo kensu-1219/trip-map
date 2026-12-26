@@ -34,9 +34,10 @@ FAKE_FB = r"""(()=>{
       where:(...w)=>({limit:()=>({onSnapshot:(...a)=>reg({kind:'q',col:c,w,cb:a.filter((x)=>typeof x==='function')[0]})})})}),
     runTransaction:async(fn)=>{for(let n=0;n<5;n++){if(window.__offline)throw err('unavailable');const reads={},writes=[];
         const out=await fn({get:async(ref)=>{const r=await window.__cg(ref.path);reads[ref.path]=r?r.v:0;return docSnap(ref.path.split('/')[1],r)},
-          set:(ref,d)=>writes.push([ref.path,d,false]),update:(ref,d)=>writes.push([ref.path,d,true])});
+          set:(ref,d)=>{if(ref.path.startsWith('userTrips'))window.__sets++;writes.push([ref.path,d,false])},update:(ref,d)=>writes.push([ref.path,d,true])});
         if(window.__txDelay)await new Promise((z)=>setTimeout(z,window.__txDelay));
-        let ok=true;for(const [p,d,m] of writes)ok=ok&&await window.__cc(p,reads[p]==null?0:reads[p],d,m);
+        for(const [p] of writes)if(p.startsWith('userTrips')){const r=await window.__cg(p);if(r&&!mine(r.d,uidOf(db)))throw err('permission-denied')}
+        let ok=true;for(const [p,d,m] of writes)ok=ok&&await window.__cc(p,reads[p]==null?null:reads[p],d,m);
         if(ok){if(writes.length)window.__commits++;if(writes.length&&window.__beforeResolve)await window.__beforeResolve();return out}}
       throw err('aborted')}};return db};
   const auths={};
@@ -252,7 +253,9 @@ def run(br, base, check, out, only=''):
         p = device(cl, [mk(at=2000, name='這台舊的')], settings=ACCT, user=KEN, auto=False)
         p.wait_for_function("!!TripApp.A.user"); p.click('#btnShare'); p.click('[data-mact=acctUp]'); p.wait_for_timeout(700)
         check('同步 6：雲端清單還沒回來 → 不會寫入', p.evaluate("window.__sets") == 0 and cl.trip(col='userTrips')['name'] == '雲端較新的', str(cl.trip(col='userTrips')['name']))
-        deliver(p, 'userTrips'); p.wait_for_timeout(1700); names = [t['name'] for t in trips(p)]
+        deliver(p, 'userTrips'); p.wait_for_timeout(300)
+        if not copies(p): p.evaluate("document.querySelector('#modal [data-mact=close]').click()")  # 分享視窗還開著：關掉才合併
+        p.wait_for_timeout(1700); names = [t['name'] for t in trips(p)]
         check('同步 6：清單回來後 → 雲端不被蓋掉、這台的另存副本', cl.trip(col='userTrips')['name'] == '雲端較新的' and any(n.startswith('這台舊的') for n in names) and '雲端較新的' in names, str(names))
 
     @case
@@ -358,6 +361,556 @@ def run(br, base, check, out, only=''):
         cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()]); p.evaluate("window.__offline=true"); edit(p, "t.name='離線改的'"); p.wait_for_timeout(1700)
         p.evaluate("window.__offline=false"); deliver(p); p.wait_for_timeout(1700)
         check('離線改、上線後推上去（別人沒改）', cl.trip()['name'] == '離線改的' and not copies(p), cl.trip()['name'])
+
+    # ---------- 獨立審查找到的情況（視窗開著時收到更新、分頁互相蓋設定、舊版 App、同時上傳…） ----------
+    now = lambda: int(time.time()*1000)
+    sub = lambda p, act: p.click(f'#modalBody [data-mact={act}]')
+    @case
+    def r01_edit_place_dialog():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='edit';b.dataset.id='p1';document.body.appendChild(b);b.click();b.remove()})()")
+        p.fill('#eNote', 'MY NOTE'); cl.put(mk(at=now(), checklist=[{'t':'HERS','done':False,'g':''}]), rev='h'); deliver(p); sub(p,'ok'); p.wait_for_timeout(1700)
+        everywhere = json.dumps(trips(p), ensure_ascii=False)+json.dumps(cl.trip(), ensure_ascii=False)
+        check('編輯地點時對方更新 → 我寫的備註沒有不見', 'MY NOTE' in everywhere, 'note gone from trips+cloud; copies=%d commits=%s'%(len(copies(p)), p.evaluate('window.__commits')))
+    @case
+    def r01b_delete_place_dialog():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='edit';b.dataset.id='p1';document.body.appendChild(b);b.click();b.remove()})()")
+        cl.put(mk(at=now(), days=4), rev='h'); deliver(p); sub(p,'del'); p.wait_for_timeout(300)
+        cp = copies(p)
+        check('刪除地點的視窗開著時對方更新 → 她的留著、我刪過的在副本、有跳視窗', main(p)['days'] == 4 and len(cp) == 1 and not any(x['id'] == 'p1' for x in cp[0]['places']) and '衝突' in p.locator('#modalBody').inner_text(), str([main(p)['days'], len(cp)]))
+    @case
+    def r02_booking_dialog():
+        bk=lambda **k: {**{'id':'book1','type':'hotel','title':'H','date':'2026-12-31','time':'','endDate':'','endTime':'','from':'','to':'','code':'','cost':0,'link':'','note':''},**k}
+        cl = Cloud(); cl.put(mk(at=1000,bookings=[bk()])); p = device(cl, [link(bookings=[bk()])])
+        p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='bkEdit';b.dataset.id='book1';document.body.appendChild(b);b.click();b.remove()})()")
+        p.fill('#bk_note','mine'); cl.put(mk(at=now(),bookings=[bk(code='HERCODE')]), rev='h'); deliver(p); sub(p,'ok'); p.wait_for_timeout(1700)
+        check('訂位視窗開著時對方更新 → 她填的代號沒被蓋掉', 'HERCODE' in json.dumps(cl.trip()) or len(copies(p))>0, 'cloud booking='+json.dumps(cl.trip()['bookings'])+' copies=%d'%len(copies(p)))
+    @case
+    def r03_settings_name():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()]); p.click('#btnSettings')
+        cl.put(mk(name='HER NAME',at=now()), rev='h'); deliver(p); sub(p,'ok'); p.wait_for_timeout(1700)
+        check('旅程設定開著時對方改名，我沒改就按儲存 → 名稱不會改回去', cl.trip()['name']=='HER NAME', 'cloud name=%s copies=%d'%(cl.trip()['name'],len(copies(p))))
+    @case
+    def r04_pick_for_day():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='pickForDay';b.dataset.d='1';document.body.appendChild(b);b.click();b.remove()})()")
+        cl.put(mk(at=now(),places=[place(1),place(2),place(3),place(4)]), rev='h'); deliver(p); sub(p,'ok'); p.wait_for_timeout(1700)
+        check('「從清單加入」開著時對方排了新地點 → 不會被取消', next(x for x in cl.trip()['places'] if x['id']=='p4')['day']==1, 'p4.day=%s copies=%d'%(next(x for x in cl.trip()['places'] if x['id']=='p4')['day'],len(copies(p))))
+    @case
+    def r06_sync_on_in_A_edit_in_B():
+        cl = Cloud(); a,b = device(cl, [mk(at=1000)], pages=2)
+        a.click('#btnShare'); a.click('[data-mact=enableSync]'); a.wait_for_timeout(2500); on=main(a).get('synced')
+        edit(b,"t.name='B edit'"); a.wait_for_timeout(2500)
+        check('分頁 A 開同步、分頁 B 再編輯 → 同步還開著', main(a).get('synced') and cl.trip()['name']=='B edit', 'before=%s after A.synced=%s B.synced=%s cloud=%s'%(on,main(a).get('synced'),main(b).get('synced'),cl.trip()['name']))
+    @case
+    def r07_pair_link_with_old_tab():
+        import base64
+        cl = Cloud(); cl.put(mk(name='SHARED',at=9000),rev='h'); a = device(cl, [{**mk(name='other'),'id':'othertrip001'}], settings={'fbConfig':None})
+        q=a.context.new_page(); q.errs=[]; q.goto(base+'?pair='+ID+'#fb='+base64.urlsafe_b64encode(json.dumps(CFG).encode()).decode().rstrip('=')); q.wait_for_timeout(2000)
+        ls=json.loads(q.evaluate("localStorage.getItem('tripmap.v1')")); t=[x for x in ls['trips'] if x['id']==ID]
+        a.close(); q.close(); r=ctxs[-1].new_page(); r.errs=[]; r.goto(base); r.wait_for_timeout(1200); r.evaluate("i=>{TripApp.S.data.current=i}",ID); edit(r,"t.name='AFTER REOPEN'"); r.wait_for_timeout(2000)
+        check('有舊分頁時開配對連結 → 重新開啟後同步還在', cl.trip()['name']=='AFTER REOPEN', 'LS fbConfig=%s, trip.synced=%s, cloud=%s'%(bool(ls['settings'].get('fbConfig')), t and t[0].get('synced'), cl.trip()['name']))
+    @case
+    def r08_conflict_flag_other_tab():
+        cl = Cloud(); cl.put(mk(at=1000)); a,b = device(cl, [link()], pages=2)
+        for x in (a,b): x.evaluate("window.__auto=false")
+        a.evaluate("window.__offline=true"); b.evaluate("window.__offline=true")
+        edit(a,"t.name='MINE'"); a.wait_for_timeout(500); cl.put(mk(name='HERS',at=now()),rev='h'); deliver(a); a.wait_for_timeout(700)
+        va=a.evaluate("!document.querySelector('#modal').hidden"); vb=b.evaluate("!document.querySelector('#modal').hidden")
+        fl=json.loads(a.evaluate("localStorage.getItem('tripmap.v1')"))['flags'].get('conflicts')
+        a.close(); b.reload(); b.wait_for_timeout(900)
+        check('衝突視窗還沒按、分頁就關了 → 另一個分頁會提醒', b.evaluate("!document.querySelector('#modal').hidden"), 'dialog A=%s B=%s, LS flags.conflicts=%s, B copies=%d name=%s'%(va,vb,fl,len(copies(b)),main(b)['name']))
+    @case
+    def r09_old_client_blind():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        cl.put(mk(at=now(),days=4)); deliver(p); p.wait_for_timeout(200)
+        edit(p,"t.name='MY PUSHED EDIT'"); p.wait_for_timeout(1700); ok=cl.trip()['name']
+        cl.put(mk(at=now()+5,days=5)); deliver(p); p.wait_for_timeout(1700)
+        hist=p.evaluate("localStorage.getItem('tripmap.hist')")or''
+        check('舊版 App 整份蓋掉 → 我推過的版本在版本紀錄', bool(copies(p)) or 'MY PUSHED EDIT' in hist, 'pushed=%s copies=%d inHistory=%s modal=%s'%(ok,len(copies(p)),'MY PUSHED EDIT' in hist, p.evaluate("!document.querySelector('#modal').hidden")))
+    @case
+    def r10_edit_during_failing_push():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        p.evaluate("(()=>{const f=window.__cc;let n=0;window.__cc=async(...a)=>{if(n++==0){await new Promise(z=>setTimeout(z,2000));throw new Error('unavailable')}return f(...a)}})()")
+        edit(p,"t.name='one'"); p.wait_for_timeout(1500); edit(p,"t.days=6"); p.wait_for_timeout(8000)
+        check('推送失敗 → 自動重試，不用再改一次', cl.trip()['days']==6, 'cloud days=%s name=%s badge=%s'%(cl.trip()['days'],cl.trip()['name'],p.locator('#syncBadge').inner_text()))
+    @case
+    def r11_two_devices_upload():
+        KEN={'uid':'uid_ken','email':'ken@gmail.com','emailVerified':True,'providerData':[{'providerId':'google.com'}]}; ACCT={'acct':{'on':True,'auto':False,'asked':True,'uid':'uid_ken'}}
+        cl = Cloud(); a=device(cl,[mk(at=2000,name='PHONE')],settings=ACCT,user=KEN); b=device(cl,[mk(at=3000,name='PC')],settings=ACCT,user=KEN)
+        b.evaluate("(()=>{const f=window.__cc;window.__cc=async(...a)=>{await new Promise(z=>setTimeout(z,1500));return f(...a)}})()")
+        for x in (b,a): x.click('#btnShare'); x.click('[data-mact=acctUp]')
+        a.wait_for_timeout(500); mid=cl.trip(col='userTrips'); a.wait_for_timeout(2000)
+        for x in (a,b):
+            deliver(x,'userTrips'); x.evaluate("(document.querySelector('#modal [data-mact=close]')||document.body).click()"); x.wait_for_timeout(300)  # 分享視窗關掉才合併
+        a.wait_for_timeout(500)
+        check('兩台同時第一次上傳同一趟 → 被蓋的那份留成副本', len(copies(a)) + len(copies(b)) == 1, 'cloud mid=%s end=%s copies=%d/%d A shows=%s'%(mid and mid['name'],cl.trip(col='userTrips')['name'],len(copies(a)),len(copies(b)),main(a)['name']))
+    @case
+    def r12_stop_sync_other_tab():
+        cl = Cloud(); cl.put(mk(at=1000)); a,b = device(cl, [link()], pages=2)
+        a.click('#btnShare'); a.click('[data-mact=disableSync]'); a.wait_for_timeout(600)
+        edit(b,"t.name='PRIVATE'"); a.wait_for_timeout(2500)
+        check('分頁 A 停止同步 → 分頁 B 的修改不會上傳', cl.trip()['name']!='PRIVATE', 'cloud=%s A.synced=%s B.synced=%s'%(cl.trip()['name'],main(a).get('synced'),main(b).get('synced')))
+    @case
+    def r13_delete_with_other_tab():
+        cl = Cloud(); a,b = device(cl, [mk(at=1000),{**mk(name='second'),'id':'othertrip001'}], pages=2)
+        a.click('#btnSettings'); a.click('[data-mact=delTrip]'); sub(a,'ok'); a.wait_for_timeout(500); gone=len(trips(a))
+        b.evaluate("TripApp.S.data.current='othertrip001'"); edit(b,"t.days=5"); a.wait_for_timeout(700)
+        check('開著另一個分頁時刪除旅程 → 不會復活', not any(t['id']==ID for t in trips(a)), 'after delete=%d now=%d'%(gone,len(trips(a))))
+    @case
+    def r14_timeout_lands_late():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        p.evaluate("(()=>{const f=window.__cc;let n=0;window.__cc=async(...a)=>{if(n++==0)await new Promise(z=>setTimeout(z,33000));return f(...a)}})()")
+        edit(p,"t.name='one'"); p.wait_for_timeout(32000); edit(p,"t.days=6"); p.wait_for_timeout(5000); deliver(p); p.wait_for_timeout(2500)
+        check('推送逾時後才落地 → 內容正確、沒有副本', cl.trip()['days']==6 and cl.trip()['name']=='one' and not copies(p), 'days=%s copies=%d'%(cl.trip()['days'],len(copies(p))))
+    @case
+    def r15_norev_same_time_dirty():
+        cl = Cloud(); cl.put(mk(at=5000)); p = device(cl, [link(at=5000)]); cl.put(mk(name='HERS',at=5000)); edit(p,"t.days=6"); p.wait_for_timeout(1700)
+        check('舊版 App 推的同一毫秒版本 → 不會被蓋掉', cl.trip()['name']=='HERS' or copies(p), 'cloud=%s copies=%d'%(cl.trip()['name'],len(copies(p))))
+    @case
+    def r16_two_conflicts():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        for i in (1,2):
+            edit(p,f"t.name='MINE{i}'"); cl.put(mk(name=f'HERS{i}',at=now()+20),rev=f'h{i}'); deliver(p); p.wait_for_timeout(300)
+        n=len(copies(p)); seen=0
+        while seen<5 and p.evaluate("!document.querySelector('#modal').hidden"): sub(p,'ok'); seen+=1; p.wait_for_timeout(200)
+        p.wait_for_timeout(1500)
+        check('連續兩次衝突 → 兩份副本、提醒兩次', n==2 and seen==2 and cl.trip()['name']=='HERS2', f'{n} {seen}')
+    @case
+    def r17_leave_rejoin_signout():
+        KEN={'uid':'uid_ken','email':'ken@gmail.com','emailVerified':True,'providerData':[{'providerId':'google.com'}]}; ACCT={'acct':{'on':True,'auto':False,'asked':True,'uid':'uid_ken'}}
+        MEM=dict(owner='o',ownerEmail='o@x.com',members={'uid_ken':'ken@gmail.com','o':'o@x.com'},memberUids=['o','uid_ken'],memberEmails=['ken@gmail.com','o@x.com'])
+        cl=Cloud(); cl.put(mk(at=1000),rev='r',col='userTrips',**MEM); p=device(cl,[{**mk(at=1000),'acct':True,'syncBase':1000,'syncRev':'r','syncVia':'acct'}],settings=ACCT,user=KEN); p.wait_for_timeout(300)
+        cl.d['userTrips/'+ID]['d']['memberUids']=['o']; deliver(p,'userTrips'); lo=main(p).get('localOnly'); edit(p,"t.name='WHILE OUT'"); cl.put(mk(name='HERS',at=now()),rev='h',col='userTrips',**MEM); deliver(p,'userTrips'); p.wait_for_timeout(1700)
+        check('被移出後修改再加入 → 兩份都在', lo and cl.trip(col='userTrips')['name']=='HERS' and len(copies(p))==1, str([lo,len(copies(p))]))
+        edit(p,"t.days=7"); p.wait_for_timeout(1700); check('重新加入後能繼續同步', cl.trip(col='userTrips')['days']==7)
+    @case
+    def r18_dialog_in_B_edit_in_A():
+        cl = Cloud(); cl.put(mk(at=1000)); a,b = device(cl, [link()], pages=2)
+        b.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='edit';b.dataset.id='p1';document.body.appendChild(b);b.click();b.remove()})()"); b.fill('#eNote','B NOTE')
+        edit(a,"t.days=4"); a.wait_for_timeout(500); sub(b,'ok'); b.wait_for_timeout(1800)
+        check('分頁 B 編輯地點時分頁 A 存檔 → B 寫的備註還在', 'B NOTE' in json.dumps(cl.trip())+json.dumps(trips(b)), 'lost; copies=%d'%len(copies(b)))
+    @case
+    def r19_itin_switch_trip():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link(),{**mk(name='second',places=[]),'id':'othertrip001'}])
+        p.evaluate("(()=>{let n=0;window.TripServices.geocode=async(q)=>{await new Promise(z=>setTimeout(z,900));n++;return [{name:q,lat:24.3+n/50,lng:120.9}]};const A=TripApp;A.S.ui.tab='add';A.S.ui.itinOpen=true;A.S.ui.itin={days:[{day:3,title:'',items:[{name:'X1',on:true},{name:'X2',on:true}]}],city:'',ok:0,fail:[]};A.renderAll()})()")
+        p.select_option('#itinTarget','cur'); p.click('[data-act=itinRun]'); p.wait_for_timeout(200); p.select_option('#tripSelect','othertrip001'); p.wait_for_timeout(4500)
+        o=next(t for t in trips(p) if t['id']=='othertrip001'); m=main(p)
+        check('貼上行程途中切到別趟 → 地點加回原本那趟', any(x['name']=='X2' for x in m['places']) , 'original has %s; other trip got %s'%([x['name'] for x in m['places']],[x['name'] for x in o['places']]))
+    @case
+    def r20_ls_full():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        edit(p,"t.name='MINE'"); p.wait_for_timeout(400)
+        p.evaluate("(()=>{const f=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k.startsWith('tripmap'))throw new Error('Quota');return f.call(this,k,v)}})()")
+        cl.put(mk(name='HERS',at=now()+20),rev='h'); deliver(p); p.wait_for_timeout(1500); p.reload(); p.wait_for_timeout(1500)
+        check('儲存空間滿時衝突、再重開 → 兩份都在', cl.trip()['name']=='HERS' and any('MINE' in t['name'] for t in copies(p)), str([t['name'] for t in trips(p)]))
+
+    @case
+    def g1_two_tabs_near_simultaneous():
+        cl = Cloud(); cl.put(mk(at=1000)); a,b = device(cl, [link()], pages=2)
+        a.evaluate("(()=>{const t=TripApp.trip();t.checklist.push({t:'FROM_A',done:false,g:''});TripApp.save()})()")
+        b.evaluate("(()=>{const t=TripApp.trip();t.checklist.push({t:'FROM_B',done:false,g:''});TripApp.save()})()")
+        a.wait_for_timeout(4000); al=json.dumps(cl.trip())+json.dumps(trips(a))+json.dumps(trips(b))
+        check('兩個分頁 0.2 秒內同時存檔 → 兩份修改都在', 'FROM_A' in al and 'FROM_B' in al, 'A=%s B=%s hist=%s copies=%d'%('FROM_A' in al,'FROM_B' in al,'FROM_A' in (a.evaluate("localStorage.getItem('tripmap.hist')")or''),len(copies(a))))
+    @case
+    def g2_leg_dialog_note():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='legEdit';b.dataset.key='p1>p2';document.body.appendChild(b);b.click();b.remove()})()")
+        cl.put(mk(at=now(),legNotes={'p1>p2':'HER BUS'}),rev='h'); deliver(p); p.click('#modalBody [data-mact=ok]'); p.wait_for_timeout(1700)
+        check('交通備註視窗開著時對方更新 → 她的備註還在', cl.trip()['legNotes'].get('p1>p2')=='HER BUS', str([cl.trip()['legNotes'],len(copies(p))]))
+    @case
+    def g3_restore_dialog():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()]); edit(p,"t.days=4"); p.wait_for_timeout(1700)
+        p.click('#btnShare'); p.click('[data-mact=hist]'); p.click('[data-mact=r0]')
+        cl.put({**cl.trip(),'name':'HERS'},at=now(),rev='h'); deliver(p); p.click('#modalBody [data-mact=ok]'); p.wait_for_timeout(1700)
+        check('還原版本時對方剛好更新 → 她的那份還在', cl.trip()['name']=='HERS' or copies(p), 'cloud=%s copies=%d inHist=%s'%(cl.trip()['name'],len(copies(p)),'HERS' in (p.evaluate("localStorage.getItem('tripmap.hist')")or'')))
+    @case
+    def g4_ask_day():
+        cl = Cloud(); cl.put(mk(at=1000)); p = device(cl, [link()])
+        p.evaluate("(()=>{const b=document.createElement('button');b.dataset.act='toDay';b.dataset.id='p1';document.body.appendChild(b);b.click();b.remove()})()")
+        cl.put(mk(at=now(),name='HERS'),rev='h'); deliver(p); p.click('#modalBody [data-mact=d3]'); p.wait_for_timeout(1700)
+        day = lambda t: next(x for x in t['places'] if x['id'] == 'p1')['day']
+        check('選「排到哪天」時對方更新 → 她的留著、我的在副本、有跳視窗', main(p)['name'] == 'HERS' and [day(t) for t in copies(p)] == [3] and '衝突' in p.locator('#modalBody').inner_text(), str([main(p)['name'], [day(t) for t in copies(p)]]))
+    @case
+    def g5_tab_acct_vs_plain():
+        KEN={'uid':'uid_ken','email':'ken@gmail.com','emailVerified':True,'providerData':[{'providerId':'google.com'}]}
+        cl = Cloud(); a,b=device(cl,[mk(at=2000)],settings={'acct':{'on':True,'auto':False,'asked':True,'uid':'uid_ken'}},user=KEN,pages=2)
+        a.click('#btnShare'); a.click('[data-mact=acctUp]'); a.wait_for_timeout(1500); edit(b,"t.name='B edit'"); b.wait_for_timeout(2500); s1=(main(a).get('acct'),main(b).get('acct'),cl.trip(col='userTrips')['name'])
+        for x in (a,b): deliver(x,'userTrips')
+        a.wait_for_timeout(2000)
+        check('分頁 A 上傳帳號、分頁 B 編輯 → 會上雲端、沒有多餘副本', cl.trip(col='userTrips')['name']=='B edit' and not copies(a), 'flags/cloud after edit=%s; after next snapshot cloud=%s copies=%s'%(s1,cl.trip(col='userTrips')['name'],[c['name'] for c in copies(a)]))
+
+    KEN3={'uid':'uid_ken','email':'ken@gmail.com','emailVerified':True,'providerData':[{'providerId':'google.com'}]}
+    OTHER3={**mk(name='second',at=1000),'id':'othertrip001'}
+    store = lambda p: p.evaluate("JSON.parse(localStorage.getItem('tripmap.v1'))")
+    act = lambda p, a, **k: p.evaluate("([a,k])=>{const b=document.createElement('button');b.dataset.act=a;Object.assign(b.dataset,k);document.body.appendChild(b);b.click();b.remove()}", [a, k])
+    @case
+    def n01_login_wiped_by_other_tab():
+        cl = Cloud(); a, b = device(cl, [mk(at=1000)], pages=2)
+        for p in (a, b): p.set_viewport_size({'width':1200,'height':850}); p.goto(base+'manifest.webmanifest')
+        a.evaluate("(()=>{const d=JSON.parse(localStorage.getItem('tripmap.v1'));delete d.settings.acct;localStorage.setItem('tripmap.v1',JSON.stringify(d))})()")
+        for p in (a, b): p.goto(base); p.wait_for_function("window.TripApp&&TripApp.S.data"); p.wait_for_timeout(600)
+        a.click('#btnSettings'); a.wait_for_timeout(500)
+        a.evaluate("u=>{TripAuth.signIn=async()=>{localStorage.setItem('__user',JSON.stringify(u));return TripAuth.user()}}", KEN3)
+        a.click('[data-mact=login]'); a.wait_for_timeout(1200); s0 = store(a)['settings'].get('acct')
+        edit(b, "t.days=5"); b.wait_for_timeout(700); s1 = store(a)['settings'].get('acct')
+        a.reload(); a.wait_for_timeout(1200)
+        check('桌機兩個分頁：A 登入後 B 存檔 → 登入設定還在、重開仍登入', bool((s1 or {}).get('on')) and a.evaluate("!!TripApp.A.user"), f'before={s0} after={s1} loggedIn={a.evaluate("!!TripApp.A.user")}')
+    @case
+    def n02_settings_dialog_stale_fields():
+        cl = Cloud(); a, b = device(cl, [mk(at=1000)], settings={'fbConfig':None}, pages=2)
+        b.click('#btnSettings')
+        a.click('#btnSettings'); a.fill('#sKey','AIzaNEWKEY'); a.fill('#sFb', json.dumps(CFG)); a.click('#modalBody [data-mact=ok]'); a.wait_for_timeout(600)
+        b.fill('#sName','renamed'); b.click('#modalBody [data-mact=ok]'); b.wait_for_timeout(700)
+        s = store(a)['settings']
+        check('B 的設定視窗開著時 A 改金鑰／Firebase，B 只改名字按儲存 → A 的設定還在', s['gkey']=='AIzaNEWKEY' and bool(s['fbConfig']), str([s['gkey'], s['fbConfig']]))
+    @case
+    def n03_delete_future_updatedAt():
+        cl = Cloud(); f = int(time.time()*1000)+300000; cl.put(mk(at=f), rev='r')
+        a, b = device(cl, [{**link(at=f),'syncRev':'r','syncVia':'link'}, OTHER3], pages=2)
+        a.click('#btnSettings'); a.click('[data-mact=delTrip]'); a.click('#modalBody [data-mact=ok]'); a.wait_for_timeout(700)
+        edit(b, "t.places[0].note='x'") if b.evaluate("TripApp.S.data.current") != ID else b.evaluate("(()=>{TripApp.S.data.current='othertrip001';TripApp.trip().days=4;TripApp.save()})()")
+        a.wait_for_timeout(900)
+        check('行程時間比這台快 5 分鐘（對方時鐘快）→ 刪除後不復活', not any(t['id']==ID for t in trips(a)+store(a)['trips']), str([t['name'] for t in trips(a)]))
+    @case
+    def n04_delete_last_trip_two_tabs():
+        a, b = device(Cloud(), [mk(at=1000)], pages=2)
+        a.click('#btnSettings'); a.click('[data-mact=delTrip]'); a.click('#modalBody [data-mact=ok]'); a.wait_for_timeout(1200)
+        check('兩個分頁、刪掉唯一一趟 → 只有一趟空白旅程', len(trips(a))==1, str([t['name'] for t in trips(a)]))
+    @case
+    def n05_many_edits_while_dialog_open():
+        a, b = device(Cloud(), [mk(at=1000)], pages=2); edit(b, "t.days=4"); b.wait_for_timeout(500)
+        b.click('#btnShare'); b.wait_for_timeout(300)
+        for i in range(45): edit(a, f"t.places[0].note='n{i}'"); a.wait_for_timeout(15)
+        a.wait_for_timeout(600); b.keyboard.press('Escape'); b.wait_for_timeout(900)
+        check('B 只是開著視窗沒改、A 改超過 40 次 → 沒有衝突副本', not copies(b) and main(b)['places'][0]['note']=='n44', str([[t['name'] for t in trips(b)], main(b)['places'][0]['note']]))
+    @case
+    def n06_stop_sync_not_persisted():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); a, b = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}, OTHER3], pages=2)
+        b.click('#btnShare'); b.wait_for_selector('[data-mact=disableSync]')
+        a.evaluate("TripApp.S.data.flags.zz=1;TripApp.save({silent:true});0"); a.wait_for_timeout(500)
+        b.click('[data-mact=disableSync]'); b.wait_for_timeout(600); b.click('#modalBody [data-mact=close]'); b.wait_for_timeout(700)
+        s = next(t for t in store(b)['trips'] if t['id']==ID)
+        a.close(); b.reload(); b.wait_for_timeout(800)
+        check('分享視窗開著時別的分頁存過檔，B 停止同步 → 重開後仍是停止', main(b)['synced'] is False, f"mem after={main(b)['synced']} stored={s['synced']}")
+    @case
+    def n07_deferred_older_than_tab_merge():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); a, b = device(cl, [{**link(),'syncRev':'r0','syncVia':'link'}], pages=2)
+        for p in (a, b): p.evaluate("window.__auto=false")
+        b.click('#btnShare'); b.wait_for_timeout(200)
+        cl.put(mk(name='HERS', at=int(time.time()*1000)), rev='h'); deliver(b); deliver(a)
+        edit(a, "t.days=7"); a.wait_for_timeout(1900)
+        b.keyboard.press('Escape'); b.wait_for_timeout(1800); deliver(b); deliver(a); b.wait_for_timeout(1500)
+        check('B 開視窗時暫存的雲端版本，A 已接著改並推完 → 關視窗不會退回舊版、沒有副本', not copies(b) and main(b)['days']==7 and cl.trip()['days']==7, str([[t['name'] for t in trips(b)], main(b)['days'], cl.trip()['days']]))
+    @case
+    def n08_late_snapshot_after_tab_merge():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); a, b = device(cl, [{**link(),'syncRev':'r0','syncVia':'link'}], pages=2)
+        for p in (a, b): p.evaluate("window.__auto=false")
+        cl.put(mk(name='HERS', at=int(time.time()*1000)), rev='h'); raw = copy.deepcopy(cl.d['trips/'+ID]['d']); deliver(a)
+        edit(a, "t.days=7"); a.wait_for_timeout(1900)
+        deliver(b, raw=raw); b.wait_for_timeout(300); deliver(b); b.wait_for_timeout(1500)
+        check('B 的快照比分頁合併晚到一步 → 沒有多餘副本', not copies(b) and cl.trip()['days']==7, str([[t['name'] for t in trips(b)], cl.trip()['days']]))
+    @case
+    def n09_old_version_tab_overwrites_storage():
+        a, b = device(Cloud(), [mk(at=1000)], pages=2); b.goto(base+'manifest.webmanifest')
+        old = b.evaluate("localStorage.getItem('tripmap.v1')")
+        edit(a, "t.name='NEW EDIT'"); a.wait_for_timeout(600)
+        b.evaluate("s=>{const d=JSON.parse(s);d.flags.sheet='peek';localStorage.setItem('tripmap.v1',JSON.stringify(d))}", old); a.wait_for_timeout(800)
+        a.reload(); a.wait_for_timeout(700)
+        check('舊版分頁把舊資料寫回儲存 → 新版分頁的修改重開後還在', main(a)['name']=='NEW EDIT', main(a)['name'])
+    @case
+    def n10_mode_change_clock_back():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); f = int(time.time()*1000)+3600000
+        a, b = device(cl, [{**link(),'syncRev':'r','syncVia':'link','modeAt':f}], pages=2)
+        a.click('#btnShare'); a.click('[data-mact=disableSync]'); a.wait_for_timeout(500); a.click('#modalBody [data-mact=close]'); a.wait_for_timeout(300)
+        edit(b, "t.days=6"); a.wait_for_timeout(1900)
+        check('時鐘往回調後停止同步 → 不會被另一個分頁重新打開', not main(a)['synced'] and cl.trip()['days']==3, str([main(a)['synced'], cl.trip()['days']]))
+    @case
+    def n11_typing_inline_lost():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); a, b = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}, OTHER3], pages=2)
+        b.click('#tabs [data-tab=add]'); b.fill('#addInput', '打到一半的地點清單'); b.focus('#addInput')
+        a.evaluate("(()=>{const t=TripApp.S.data.trips.find(x=>x.id==='othertrip001');t.days=9;TripApp.save({trip:t})})()"); b.wait_for_timeout(800)
+        v1 = b.input_value('#addInput'); b.fill('#addInput','第二次'); b.focus('#addInput')
+        cl.put(mk(name='HERS', at=int(time.time()*1000)), rev='h'); deliver(b); b.wait_for_timeout(500)
+        v2 = b.input_value('#addInput'); foc = b.evaluate("document.activeElement.id")
+        check('正在輸入時別處更新 → 打的字與游標還在', v1=='打到一半的地點清單' and v2=='第二次' and foc=='addInput', str([v1, v2, foc]))
+    @case
+    def n12_delete_in_A_while_dialog_in_B():
+        a, b = device(Cloud(), [mk(at=1000), OTHER3], pages=2)
+        act(b, 'edit', id='p1'); b.fill('#eNote', 'B TYPED')
+        a.click('#btnSettings'); a.click('[data-mact=delTrip]'); a.click('#modalBody [data-mact=ok]'); a.wait_for_timeout(600)
+        o0 = next(t for t in trips(b) if t['id']=='othertrip001')['updatedAt']
+        b.click('#modalBody [data-mact=ok]'); b.wait_for_timeout(700)
+        o1 = next(t for t in trips(b) if t['id']=='othertrip001')['updatedAt']
+        check('B 正在編輯的旅程被 A 刪掉 → 備註不會無聲消失、別趟不會被標成改過', 'B TYPED' in json.dumps(trips(b)) and o0==o1, str(['B TYPED' in json.dumps(trips(b)), o0, o1, b.inner_text('#toast')]))
+    @case
+    def n13_idle_no_pingpong():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); a, b = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}, OTHER3], pages=2)
+        for p in (a, b): p.evaluate("(()=>{window.__w=0;const f=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='tripmap.v1')window.__w++;return f.call(this,k,v)}})()")
+        edit(a, "t.days=4"); edit(b, "t.name='BB'"); a.wait_for_timeout(4000)
+        w1 = [p.evaluate("window.__w") for p in (a, b)]; a.wait_for_timeout(4000); w2 = [p.evaluate("window.__w") for p in (a, b)]
+        check('兩個分頁衝突後會靜下來', w1==w2, str([w1, w2]))
+    @case
+    def n14_readd_after_delete():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); a, b = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}, OTHER3], pages=2)
+        a.click('#btnSettings'); a.click('[data-mact=delTrip]'); a.click('#modalBody [data-mact=ok]'); a.wait_for_timeout(600)
+        g = any(t['id']==ID for t in trips(b))
+        a.set_input_files('#fileInput', {'name':'x.json','mimeType':'application/json','buffer':json.dumps({'app':'trip-map','trip':mk(at=1000)}).encode()}); a.wait_for_timeout(800)
+        r = [any(t['id']==ID for t in trips(p)) for p in (a, b)]; edit(b, "t.days=4"); a.wait_for_timeout(700)
+        r += [any(t['id']==ID for t in trips(p)) for p in (a, b)]
+        check('刪除後從備份匯入 → 兩個分頁都有、不會又被刪', not g and all(r), str([g, r]))
+    @case
+    def n15_rejoin_after_delete():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); a, b = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}, OTHER3], pages=2)
+        a.click('#btnSettings'); a.click('[data-mact=delTrip]'); a.click('#modalBody [data-mact=ok]'); a.wait_for_timeout(600)
+        a.goto(base + pair_path()); a.wait_for_timeout(1500)
+        r = [any(t['id']==ID for t in trips(p)) for p in (a, b)]; b.evaluate("(()=>{TripApp.S.data.current='othertrip001';TripApp.trip().days=4;TripApp.save()})()"); a.wait_for_timeout(700)
+        r += [any(t['id']==ID for t in trips(p)) for p in (a, b)]; a.reload(); a.wait_for_timeout(600); r.append(any(t['id']==ID for t in trips(a)))
+        check('刪除後用連結重新加入 → 留得住', all(r), str(r))
+    @case
+    def n16_fresh_install_two_tabs():
+        a = device(Cloud(), [mk(at=1000)]); c = a.context; a.goto(base+'manifest.webmanifest'); a.evaluate("localStorage.clear()"); b = c.new_page(); b.errs=[]; 
+        a.goto(base, wait_until='commit'); b.goto(base); a.wait_for_timeout(1500)
+        check('全新安裝開兩個分頁 → 只有一趟空白旅程', len(trips(a))==1 and len(trips(b))==1, str([[t['name'] for t in trips(p)] for p in (a, b)]))
+    @case
+    def n17_perf():
+        big = [{**mk(name=f'T{k}', places=[place(i, day=i%10+1, note='備註'*30) for i in range(200)], days=10, at=1000), 'id': f'bigtrip{k:04d}'} for k in range(10)]
+        a, b = device(Cloud(), big, pages=2)
+        for p in (a, b): p.evaluate("(()=>{window.__long=[];new PerformanceObserver(l=>l.getEntries().forEach(e=>window.__long.push(Math.round(e.duration)))).observe({entryTypes:['longtask']})})()")
+        for i in range(3): a.evaluate(f"(()=>{{TripApp.trip().name='E{i}';TripApp.save()}})()"); a.wait_for_timeout(1500)
+        print('   longtasks A', a.evaluate("window.__long"), 'B', b.evaluate("window.__long"))
+        check('大資料存檔不會卡超過 1 秒', max(a.evaluate("window.__long")+b.evaluate("window.__long")+[0]) < 1000)
+    @case
+    def n18_permission_revoked_retry():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); p = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}])
+        p.evaluate("(()=>{window.__n=0;TripSync.pushIf=async()=>{window.__n++;throw Object.assign(new Error('x'),{code:'permission-denied'})}})()")
+        edit(p, "t.days=5"); p.wait_for_timeout(20000); n = p.evaluate("window.__n")
+        check('權限被拿掉 → 重試有間隔', 2 <= n <= 5, str(n))
+
+    @case
+    def n19_control_login_single_tab_and_mobile():
+        for w, pages in ((1200, 1), (393, 2)):
+            cl = Cloud(); ps = device(cl, [mk(at=1000)], pages=pages); ps = ps if pages > 1 else [ps]; a = ps[0]
+            for p in ps: p.set_viewport_size({'width':w,'height':850}); p.goto(base+'manifest.webmanifest')
+            a.evaluate("(()=>{const d=JSON.parse(localStorage.getItem('tripmap.v1'));delete d.settings.acct;localStorage.setItem('tripmap.v1',JSON.stringify(d))})()")
+            for p in ps: p.goto(base); p.wait_for_function("window.TripApp&&TripApp.S.data"); p.wait_for_timeout(600)
+            a.click('#btnSettings'); a.wait_for_timeout(500)
+            a.evaluate("u=>{TripAuth.signIn=async()=>{localStorage.setItem('__user',JSON.stringify(u));return TripAuth.user()}}", KEN3)
+            a.click('[data-mact=login]'); a.wait_for_timeout(1200); edit(ps[-1], "t.days=5"); a.wait_for_timeout(700)
+            check(f'對照組 寬{w} 分頁{pages} 登入設定還在', bool((store(a)['settings'].get('acct') or {}).get('on')))
+    @case
+    def n20_every_way_out_merges_deferred():
+        ways = {
+          'Esc 關視窗': (lambda p: p.click('#btnShare'), lambda p: p.keyboard.press('Escape')),
+          '點旁邊關視窗': (lambda p: p.click('#btnShare'), lambda p: p.mouse.click(3, 3)),
+          '視窗換視窗再關': (lambda p: (p.click('#btnShare'), p.click('[data-mact=hist]')), lambda p: p.click('#modalBody [data-mact=close]')),
+          '選點按取消': (lambda p: act(p, 'pickAdd'), lambda p: p.click('[data-act=cancelPick]')),
+          '選點按 Esc': (lambda p: act(p, 'pickAdd'), lambda p: p.keyboard.press('Escape')),
+          '選點時切旅程再取消': (lambda p: act(p, 'pickAdd'), lambda p: (p.select_option('#tripSelect','othertrip001'), p.click('[data-act=cancelPick]'))),
+        }; bad = []
+        for k, (op, cl_) in ways.items():
+            cl = Cloud(); cl.put(mk(at=1000), rev='r'); p = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}, OTHER3]); op(p); p.wait_for_timeout(200)
+            cl.put(mk(name='HERS', at=int(time.time()*1000)), rev='h'); deliver(p); held = main(p)['name'] != 'HERS'; cl_(p); p.wait_for_timeout(500)
+            if not held or main(p)['name'] != 'HERS' or copies(p): bad.append([k, held, main(p)['name'], len(copies(p))])
+        check('各種結束方式都會合併暫存的更新', not bad, str(bad))
+    @case
+    def n21_old_data_same_as_cloud():
+        cl = Cloud(); cl.put(mk(at=1000)); o = mk(at=1000); o['synced'] = True; a, b = device(cl, [o], pages=2); a.wait_for_timeout(1700)
+        edit(a, "t.days=6"); a.wait_for_timeout(1900); deliver(a); deliver(b); edit(b, "t.dayStart='07:00'"); a.wait_for_timeout(1900)
+        check('舊資料（沒有新旗標）升級、兩個分頁 → 沒有副本、照常同步', not copies(a) and not copies(b) and cl.trip()['days']==6 and cl.trip()['dayStart']=='07:00', str([len(copies(a)), cl.trip()['days'], cl.trip()['dayStart']]))
+    @case
+    def n22_logout_login_other_user():
+        MEM=dict(owner='uid_ken',ownerEmail='ken@gmail.com',members={'uid_ken':'ken@gmail.com'},memberUids=['uid_ken'],memberEmails=['ken@gmail.com'])
+        cl=Cloud(); cl.put(mk(at=1000),rev='r',col='userTrips',**MEM)
+        a,b=device(cl,[{**mk(at=1000),'acct':True,'syncBase':1000,'syncRev':'r','syncVia':'acct'},OTHER3],settings={'acct':{'on':True,'auto':True,'asked':True,'uid':'uid_ken'}},user=KEN3,pages=2); a.wait_for_timeout(1500)
+        for p in (a,b): p.evaluate("u=>{localStorage.setItem('__user',JSON.stringify(u));0}", {**KEN3,'uid':'uid_z','email':'z@gmail.com'})
+        a.reload(); b.reload(); a.wait_for_timeout(5000)
+        t=main(a); rows=[(k,r['d']['owner']) for k,r in cl.d.items()]
+        check('換另一個帳號登入 → 前一個人的旅程不會上傳到新帳號', not t.get('acct') and t.get('localOnly') and cl.d['userTrips/'+ID]['d']['owner']=='uid_ken' and not copies(a), str([t.get('acct'),t.get('localOnly'),rows]))
+    @case
+    def n23_job_throws():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r'); p = device(cl, [{**link(),'syncRev':'r','syncVia':'link'}])
+        p.evaluate("(()=>{window.TripServices.geocode=async(q)=>[null];const A=TripApp;A.S.ui.tab='add';A.S.ui.itinOpen=true;A.S.ui.itin={days:[{day:3,title:'',items:[{name:'X1',on:true}]}],city:'',ok:0,fail:[]};A.renderAll()})()")
+        p.select_option('#itinTarget','cur'); p.click('[data-act=itinRun]'); p.wait_for_timeout(500); p.errs.clear()
+        cl.put(mk(name='HERS', at=int(time.time()*1000)), rev='h'); deliver(p); p.wait_for_timeout(1500)
+        check('批次查地點中途出錯 → 之後的同步不會卡住', main(p)['name']=='HERS' or cl.trip()['name']!='HERS' or len(copies(p))>0, str([main(p)['name'], p.evaluate("JSON.stringify(TripApp.G.work)")]))
+
+    def listtab(p):
+        p.click('#tabs [data-tab=list]'); p.wait_for_timeout(100); p.click('[data-act=listSeg][data-k=split]'); p.focus('#memInput')
+    SLOW = """(n)=>{let i=0;window.TripServices.geocode=async(q)=>{await new Promise(z=>setTimeout(z,900));i++;return [{name:q,lat:24.3+i/50,lng:120.9}]};const A=TripApp;A.S.ui.tab='add';A.S.ui.itinOpen=true;A.S.ui.itin={days:[{day:3,title:'',items:Array.from({length:n},(_,k)=>({name:'X'+k,on:true}))}],city:'',ok:0,fail:[]};A.renderAll();0}"""
+    def job(p, n=6): p.evaluate(SLOW, n); p.select_option('#itinTarget','cur'); p.click('[data-act=itinRun]')
+    everywhere = lambda cl, *ps: json.dumps(cl.trip() or {}, ensure_ascii=False) + ''.join(json.dumps(trips(p), ensure_ascii=False) for p in ps)
+    synced4 = lambda: {**link(),'syncRev':'r0','syncVia':'link'}
+    @case
+    def m01_job_in_C_her_update_via_B():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); b, c = device(cl, [synced4()], pages=2)
+        for p in (b, c): p.evaluate("window.__auto=false")
+        job(c, 6); c.wait_for_timeout(1000)
+        her = mk(at=int(time.time()*1000)); her['places'][0]['note'] = 'HER NOTE'; cl.put(her, rev='h'); deliver(b); deliver(c)
+        c.wait_for_timeout(9000)
+        al = everywhere(cl, b, c)
+        check('C 批次查地點時、B 收到同行者的更新 → 她的修改還在雲端或副本', 'HER NOTE' in al, f"cloud note={cl.trip()['places'][0]['note']!r} rev={cl.trip().get('rev')} copies={[len(copies(p)) for p in (b,c)]} inHist={'HER NOTE' in (b.evaluate('localStorage.getItem(`tripmap.hist`)') or '')}")
+    @case
+    def m02_job_in_C_edit_in_B_local():
+        cl = Cloud(); b, c = device(cl, [mk(at=1000)], pages=2); job(c, 6); c.wait_for_timeout(1000)
+        edit(b, "t.places[0].note='B NOTE'"); c.wait_for_timeout(7500)
+        check('C 批次查地點時、B 改備註（沒同步）→ B 的修改還在', 'B NOTE' in everywhere(cl, b, c), f"copies={[len(copies(p)) for p in (b,c)]} inHist={'B NOTE' in (b.evaluate('localStorage.getItem(`tripmap.hist`)') or '')}")
+    @case
+    def m03_typing_in_C_her_update_via_B():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); b, c = device(cl, [synced4()], pages=2)
+        for p in (b, c): p.evaluate("window.__auto=false")
+        listtab(c)
+        c.focus('#memInput'); c.keyboard.type('one')
+        her = mk(at=int(time.time()*1000)); her['places'][0]['note'] = 'HER NOTE'; cl.put(her, rev='h'); deliver(b); deliver(c)
+        c.keyboard.press('Enter'); c.wait_for_timeout(1000); c.keyboard.type('two'); c.keyboard.press('Enter'); c.wait_for_timeout(4000)
+        c.evaluate("document.activeElement.blur()"); c.wait_for_timeout(3000)
+        check('C 正在打同行者名字時、B 收到同行者的更新 → 她的修改還在雲端或副本', 'HER NOTE' in everywhere(cl, b, c), f"cloud note={cl.trip()['places'][0]['note']!r} members={cl.trip()['members']} copies={[len(copies(p)) for p in (b,c)]}")
+    @case
+    def m04_single_device_add_checklist_during_update():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [synced4()]); listtab(p)
+        p.focus('#memInput'); p.keyboard.type('pass'); cl.put(mk(name='HERS', at=int(time.time()*1000)), rev='h'); deliver(p)
+        p.keyboard.type('port'); p.keyboard.press('Enter'); p.wait_for_timeout(500); p.evaluate("document.activeElement.blur()"); p.wait_for_timeout(2500)
+        check('打同行者名字途中同行者更新、按 Enter 加入 → 接在她的版本後面，沒有副本', not copies(p) and 'passport' in main(p)['members'], str([len(copies(p)), main(p)['name'], main(p)['members']]))
+    @case
+    def m05_timer_lost_after_add():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [synced4()]); listtab(p)
+        p.focus('#memInput'); p.keyboard.type('a'); act(p,'memAdd'); p.wait_for_timeout(1700); cl2 = cl.trip()
+        cl.put({**cl2, 'name':'HERS'}, at=int(time.time()*1000), rev='h'); deliver(p); p.wait_for_timeout(14000)
+        n1 = main(p)['name']; foc = p.evaluate("document.activeElement.id"); p.evaluate("document.activeElement.blur()"); p.wait_for_timeout(900)
+        check('按「加入」後游標留在輸入框、不再打字 → 14 秒內會套用同行者更新', n1=='HERS', str([n1, foc, 'after blur', main(p)['name'], len(copies(p))]))
+    @case
+    def m06_half_typed_text_after_8s_or_select():
+        r = []
+        for how in ('wait', 'select'):
+            cl = Cloud(); cl.put(mk(at=1000, members=['我','她']), rev='r0'); p = device(cl, [{**synced4(),'members':['我','她']}])
+            p.click('#tabs [data-tab=list]')
+            for k in p.evaluate("[...document.querySelectorAll('[data-act=listSeg]')].map(x=>x.dataset.k)"):
+                if p.locator('#exAmount').count(): break
+                p.click(f'[data-act=listSeg][data-k={k}]')
+            p.click('#exAmount'); p.keyboard.type('1200'); cl.put(mk(name='HERS', at=int(time.time()*1000), members=['我','她']), rev='h'); deliver(p)
+            if how == 'select': p.focus('#exPayer'); p.wait_for_timeout(900)
+            else: p.wait_for_timeout(8600)
+            r.append([how, p.input_value('#exAmount'), main(p)['name']])
+        check('金額打好後停 8 秒、或去點付款人選單時套用更新 → 金額還在', all(x[1]=='1200' for x in r), str(r))
+    @case
+    def m07_recheck_result_late():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); a, b = device(cl, [synced4()], pages=2)
+        for p in (a, b): p.evaluate("window.__auto=false")
+        cl.put(mk(name='HERS', at=int(time.time()*1000)), rev='h'); deliver(a); a.wait_for_timeout(400)   # B 從分頁接到新基準
+        her2 = mk(name='HERS2', at=int(time.time()*1000)); cl.put(her2, rev='h2')
+        b.evaluate("(()=>{const f=TripSync.fetchOnce;TripSync.fetchOnce=async(id)=>{const r=await f(id);await new Promise(z=>setTimeout(z,4000));return r}})()")
+        deliver(b); deliver(a); a.wait_for_timeout(400); edit(a, "t.days=7"); a.wait_for_timeout(1800); deliver(a); a.wait_for_timeout(3500); deliver(b); b.wait_for_timeout(1500)
+        check('問伺服器的結果晚回來、期間另一個分頁已推新版 → 沒有副本、不退回', not copies(b) and main(b)['days']==7 and cl.trip()['days']==7, str([[t['name'] for t in trips(b)], main(b)['days'], cl.trip()['days']]))
+    @case
+    def m08_three_tabs_quiet():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); ps = device(cl, [synced4(), OTHER3], pages=3)
+        for p in ps: p.evaluate("(()=>{window.__w=0;const f=Storage.prototype.setItem;Storage.prototype.setItem=function(k,v){if(k==='tripmap.v1')window.__w++;return f.call(this,k,v)}})()")
+        for i, p in enumerate(ps): edit(p, f"t.places[{i}].note='N{i}'")
+        ps[0].wait_for_timeout(5000); w1=[p.evaluate("window.__w") for p in ps]; ps[0].wait_for_timeout(4000); w2=[p.evaluate("window.__w") for p in ps]
+        al = everywhere(cl, *ps); check('三個分頁同時改 → 會靜下來、三份修改都在', w1==w2 and all(f'N{i}' in al for i in range(3)), str([w1, w2, [f'N{i}' in al for i in range(3)], len(copies(ps[0]))]))
+    @case
+    def m09_blank_renamed_kept():
+        a, b = device(Cloud(), [{**mk(name='我的旅程', places=[], at=1000)}], pages=2)
+        edit(a, "t.base={id:'base',name:'HOTEL',lat:24,lng:120,cat:'hotel',day:0}"); a.wait_for_timeout(400)
+        b.click('#btnSettings'); b.click('[data-mact=newTrip]'); b.fill('#askIn','我的旅程'); b.click('#modalBody [data-mact=ok]'); b.wait_for_timeout(900)
+        for p in (a, b): p.reload(); p.wait_for_timeout(500)
+        check('使用者自己建的空白「我的旅程」不會被丟掉', [len(trips(p)) for p in (a, b)] == [2, 2] and 'HOTEL' in json.dumps(trips(a)), str([[t['name'] for t in trips(p)] for p in (a, b)]))
+    @case
+    def m10_upload_reid_other_tab():
+        cl = Cloud(); cl.put(mk(name='別人的', at=5), rev='x', col='userTrips', owner='z', ownerEmail='z@x.com', members={'z':'z@x.com'}, memberUids=['z'], memberEmails=['z@x.com'])
+        a, b = device(cl, [mk(at=1000), OTHER3], settings={'acct':{'on':True,'auto':False,'asked':True,'uid':'uid_ken'}}, user=KEN3, pages=2)
+        a.click('#btnShare'); a.click('[data-mact=acctUp]'); a.wait_for_timeout(2000)
+        r = [sorted(t['name'] for t in trips(p)) for p in (a, b)]; edit(b, "t.days=t.days+1"); a.wait_for_timeout(2500)
+        r2 = [sorted(t['name'] for t in trips(p)) for p in (a, b)]
+        check('代碼被別人用掉、換新代碼上傳 → 兩個分頁都只有一份', r==r2==[sorted(['台中跨年','second'])]*2, str([r, r2]))
+
+    canon3 = lambda t: json.dumps([t['name'], t['days'], t['places'][0]['note']], ensure_ascii=False)
+    @case
+    def f01_亂數測試():
+        import random
+        for seed in [int(x) for x in os.environ.get('SEEDS', '1,2').split(',')]:
+            R = random.Random(seed); cl = Cloud(); cl.put(mk(at=1000), rev='r0')
+            A = device(cl, [synced4(), OTHER3], pages=2); B = device(cl, [synced4(), OTHER3], pages=2); ps = A + B; toks = []; log = []
+            for p in ps: p.evaluate("window.__auto=false")
+            for n in range(22):
+                i = R.randrange(4); p = ps[i]; op = R.choice(['edit', 'edit', 'edit', 'modal', 'close', 'deliver', 'deliver', 'wait', 'offline', 'online'])
+                if op == 'edit' and p.evaluate("TripApp.S.data.current") == ID:
+                    k = f'<{i}{n}>'; toks.append(k); log.append(k); edit(p, f"t.places[0].note+='{k}'")
+                elif op == 'modal' and p.evaluate("document.querySelector('#modal').hidden"): p.evaluate("document.querySelector('#btnShare').click()"); log.append(f'modal{i}')
+                elif op == 'close': p.evaluate("(document.querySelector('#modal [data-mact=close]')||document.querySelector('#modal [data-mact=ok]')||document.body).click()"); log.append(f'close{i}')
+                elif op == 'deliver': deliver(p); log.append(f'deliver{i}')
+                elif op in ('offline', 'online'): p.evaluate(f"window.__offline={'true' if op == 'offline' else 'false'}"); log.append(op + str(i))
+                p.wait_for_timeout(R.choice([20, 150, 400, 1300]))
+            for p in ps: p.evaluate("window.__offline=false;window.dispatchEvent(new Event('online'))")
+            for _ in range(5):
+                for p in ps:
+                    for _k in range(6): p.evaluate("(document.querySelector('#modal [data-mact=close]')||document.querySelector('#modal [data-mact=ok]')||document.body).click()"); p.wait_for_timeout(20)
+                    deliver(p)
+                ps[0].wait_for_timeout(1500)
+            al = everywhere(cl, *ps); lost = [k for k in toks if k not in al]
+            stored = json.dumps(cl.trip(), ensure_ascii=False) + ''.join(json.dumps(store(p), ensure_ascii=False) for p in (A[0], B[0])); lost2 = [k for k in toks if k not in stored]
+            same = {canon3(main(p)) for p in ps} | {canon3(cl.trip())}
+            check(f'亂數測試 {seed}：兩台各兩個分頁，每筆修改都還在、最後內容一致', not lost and not lost2 and len(same) == 1 and not any(p.errs for p in ps), str([lost, lost2, len(same), len(copies(A[0])), len(copies(B[0])), [p.errs for p in ps], log]))
+            for p in ps[::2]: p.context.close()
+
+    KENX={'uid':'uid_ken','email':'ken@gmail.com','emailVerified':True,'providerData':[{'providerId':'google.com'}]}
+    linkr = lambda **k: {**link(**k),'syncRev':'r0','syncVia':'link'}
+    tms = lambda: int(time.time()*1000)
+    @case
+    def k01_split_checkbox_shifts():
+        cl = Cloud(); M=['我','小美','阿明','小華']; cl.put(mk(at=1000, members=M), rev='r0'); p = device(cl, [linkr(members=M)])
+        p.click('#tabs [data-tab=list]'); p.click('[data-act=listSeg][data-k=split]'); p.fill('#exAmount','900')
+        p.evaluate("(()=>{const x=[...document.querySelectorAll('#exSplit input')].find(x=>x.value==='阿明');x.click()})()")
+        q = "[...document.querySelectorAll('#exSplit input')].filter(x=>!x.checked).map(x=>x.value)"; before = p.evaluate(q)
+        cl.put(mk(at=tms(), members=['我','阿明','小華']), rev='h'); deliver(p); after = p.evaluate(q)
+        check('分帳取消勾選阿明後、同行者移除小美 → 沒勾的仍是阿明', before==['阿明'] and after==['阿明'], str([before, after]))
+    @case
+    def k02_payer_removed():
+        cl = Cloud(); M=['我','小美','阿明']; cl.put(mk(at=1000, members=M), rev='r0'); p = device(cl, [linkr(members=M)])
+        p.click('#tabs [data-tab=list]'); p.click('[data-act=listSeg][data-k=split]'); p.fill('#exAmount','900'); p.select_option('#exPayer','小美')
+        cl.put(mk(at=tms(), members=['我','阿明']), rev='h'); deliver(p); v = p.input_value('#exPayer')
+        check('選好的付款人被同行者移除 → 選單不會變空白', v in ('我','阿明'), repr(v))
+    @case
+    def k03_recheck_after_stop_sync():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); a, b = device(cl, [linkr()], pages=2)
+        for p in (a, b): p.evaluate("window.__auto=false")
+        cl.put(mk(name='HERS', at=tms()), rev='h'); deliver(a); a.wait_for_timeout(400); cl.put(mk(name='HERS2', at=tms()), rev='h2')
+        b.evaluate("(()=>{const f=TripSync.fetchOnce;TripSync.fetchOnce=async(id)=>{const r=await f(id);await new Promise(z=>setTimeout(z,2500));return r}})()")
+        deliver(b); b.click('#btnShare'); b.click('[data-mact=disableSync]'); b.wait_for_timeout(300); b.click('#modalBody [data-mact=close]'); b.wait_for_timeout(5000)
+        check('問伺服器途中按停止同步 → 內容不再被換掉、沒有副本', main(b)['name']=='HERS' and not copies(b) and not main(b)['synced'], str([main(b)['synced'], [t['name'] for t in trips(b)]]))
+    @case
+    def k04_two_updates_while_typing_itin_name():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [linkr()])
+        p.evaluate("(()=>{const A=TripApp;A.S.ui.tab='add';A.S.ui.itinOpen=true;A.S.ui.itin={days:[{day:1,title:'',items:[{name:'X1',on:true},{name:'X2',on:true}]}],city:'',ok:0,fail:[]};A.renderAll()})()")
+        s = '[data-itin-name="1:0"]'; p.focus(s); p.keyboard.press('End'); p.keyboard.type('abc')
+        for n in ('H1','H2'): cl.put(mk(name=n, at=tms()), rev=n); deliver(p)
+        v = p.input_value(s); foc = p.evaluate("document.activeElement.dataset.itinName"); p.keyboard.type('d'); p.evaluate("document.activeElement.blur()"); p.wait_for_timeout(300)
+        m = p.evaluate("TripApp.S.ui.itin.days[0].items[0].name")
+        check('改名途中連來兩次更新 → 字、游標、最後存的都對', v=='X1abc' and foc=='1:0' and m=='X1abcd', str([v, foc, m]))
+    @case
+    def k05_focused_date_not_reverted():
+        cl = Cloud(); cl.put(mk(at=1000, places=[]), rev='r0'); p = device(cl, [linkr(places=[])]); p.focus('#startDate')
+        cl.put(mk(at=tms(), places=[], startDate='2027-01-05'), rev='h'); deliver(p); v = p.input_value('#startDate'); p.evaluate("document.activeElement.blur()"); p.wait_for_timeout(1700)
+        check('游標在出發日時同行者改日期 → 用她的、離開欄位不會改回', v=='2027-01-05' and cl.trip()['startDate']=='2027-01-05' and p.evaluate("window.__commits")==0, str([v, cl.trip()['startDate']]))
+    @case
+    def k06_dirty_date_over_companion():
+        cl = Cloud(); cl.put(mk(at=1000, places=[]), rev='r0'); p = device(cl, [linkr(places=[])]); p.focus('#dayStart'); p.keyboard.press('Delete')
+        d = p.evaluate("[document.activeElement.id,document.querySelector('#dayStart').value]")
+        cl.put(mk(at=tms(), places=[], dayStart='07:15'), rev='h'); deliver(p); v = p.input_value('#dayStart'); p.evaluate("document.activeElement.blur()"); p.wait_for_timeout(1700)
+        check('時間欄位打到一半時同行者改時間 → 她的不會被改回', cl.trip()['dayStart']=='07:15' and main(p)['dayStart']=='07:15', str([d, v, cl.trip()['dayStart']]))
+    @case
+    def k07_no_focus_steal_from_modal():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [linkr(), {**mk(name='second'),'id':'othertrip001'}], pages=2); a, b = p
+        b.click('#tabs [data-tab=add]'); b.fill('#addInput','half'); b.click('#btnSettings'); b.focus('#sName')
+        a.evaluate("(()=>{const t=TripApp.S.data.trips.find(x=>x.id==='othertrip001');t.days=9;TripApp.save({trip:t})})()"); b.wait_for_timeout(900)
+        check('視窗裡打字時背景更新 → 游標不被搶走、面板的字還在', b.evaluate("document.activeElement.id")=='sName' and b.input_value('#addInput')=='half', str([b.evaluate("document.activeElement.id"), b.input_value('#addInput')]))
+    @case
+    def k08_submit_not_restored():
+        cl = Cloud(); cl.put(mk(at=1000), rev='r0'); p = device(cl, [linkr()]); p.click('#tabs [data-tab=list]'); p.click('[data-act=listSeg][data-k=split]')
+        p.focus('#memInput'); p.keyboard.type('小'); cl.put(mk(name='H1', at=tms()), rev='h1'); deliver(p); p.keyboard.type('美'); p.keyboard.press('Enter'); p.wait_for_timeout(1700)
+        cl.put({**cl.trip(),'name':'H2'}, at=tms(), rev='h2'); deliver(p)
+        check('加入後又來更新 → 輸入框是空的、名字只加一次', p.input_value('#memInput')=='' and main(p)['members']==['我','小美'] and main(p)['name']=='H2' and not copies(p), str([p.input_value('#memInput'), main(p)['members'], main(p)['name']]))
 
     for f in cases:
         if only and only not in f.__name__: continue
