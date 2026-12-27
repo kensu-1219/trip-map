@@ -600,6 +600,8 @@ test('帳號版：摘要（給介面用，不含行程內容）', () => {
   assert.deepStrictEqual(s.members.map((m) => m.email + (m.owner ? '*' : '')), ['ken@gmail.com*', 'ana@gmail.com']);
   assert.deepStrictEqual(s.pending, ['bob@gmail.com']);
   assert.strictEqual(AO.summary('t1', { ...seedDoc(), data: 'oops' }, 'uk', 'ken@gmail.com').name, '');
+  assert.deepStrictEqual(AO.preview(seedDoc(), 'TS'), { owner: 'uk', ownerEmail: 'ken@gmail.com', name: '京都', emails: ['bob@gmail.com'], savedAt: 'TS' });
+  assert.strictEqual(AO.preview({ ...seedDoc(), memberEmails: ['ken@gmail.com', 'ana@gmail.com'] }, 'TS'), null);
 });
 
 /* ---------- 兩台都改過時自動合併（mergeTrips） ---------- */

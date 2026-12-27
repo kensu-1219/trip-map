@@ -129,18 +129,17 @@ describe('讀取單一旅程', () => {
     await assertSucceeds(getDoc(tripDoc(as('ken'))));
     await assertSucceeds(getDoc(tripDoc(as('ana'))));
   });
-  test('受邀者（email 在名單、還沒加入）可以讀，才能決定要不要加入', async () => {
+  test('受邀者還沒加入前讀不到行程，加入後才讀得到', async () => {
+    await assertFails(getDoc(tripDoc(as('bob'))));
+    await assertSucceeds(updateDoc(tripDoc(as('bob')), joinBob));
     await assertSucceeds(getDoc(tripDoc(as('bob'))));
-  });
-  test('受邀者 token 的 email 有大寫也比對得到', async () => {
-    const db = env.authenticatedContext('uid_bob', google('Bob@Gmail.com')).firestore();
-    await assertSucceeds(getDoc(tripDoc(db)));
   });
   test('陌生人就算知道旅程 id 也讀不到', async () => {
     await assertFails(getDoc(tripDoc(as('eve'))));
   });
-  test('不存在的旅程讀不到（不洩漏是否存在以外的資訊）', async () => {
-    await assertFails(getDoc(tripDoc(as('eve'), 'trip00000000none')));
+  test('不存在的代碼：登入後查得到「沒有」（上傳前要先確認），沒登入不行', async () => {
+    assert(!(await assertSucceeds(getDoc(tripDoc(as('eve'), 'trip00000000none')))).exists());
+    await assertFails(getDoc(tripDoc(env.unauthenticatedContext().firestore(), 'trip00000000none')));
   });
 });
 
@@ -151,9 +150,8 @@ describe('列出旅程', () => {
     const r = await assertSucceeds(getDocs(query(col(as('ana')), where('memberUids', 'array-contains', 'uid_ana'), limit(100))));
     assert(r.size === 1);
   });
-  test('受邀者查「memberEmails 包含我」可以（看到待接受的邀請）', async () => {
-    const r = await assertSucceeds(getDocs(query(col(as('bob')), where('memberEmails', 'array-contains', 'bob@gmail.com'), limit(100))));
-    assert(r.size === 1);
+  test('受邀者不能用「memberEmails 包含我」列出整份行程（改看 tripInvites）', async () => {
+    await assertFails(getDocs(query(col(as('bob')), where('memberEmails', 'array-contains', 'bob@gmail.com'), limit(100))));
   });
   test('陌生人查自己可以，但結果是空的', async () => {
     const r = await assertSucceeds(getDocs(query(col(as('eve')), where('memberUids', 'array-contains', 'uid_eve'), limit(100))));
@@ -392,6 +390,40 @@ describe('刪除旅程', () => {
   });
 });
 
+// ───────────────────────── 邀請預覽 ─────────────────────────
+describe('邀請預覽 tripInvites', () => {
+  const invDoc = (db, id = T) => doc(db, 'tripInvites', id);
+  const pre = (over = {}) => ({ owner: 'uid_ken', ownerEmail: 'ken@gmail.com', name: '假的京都行', emails: ['bob@gmail.com'], savedAt: serverTimestamp(), ...over });
+  const mineQ = (db, e) => query(collection(db, 'tripInvites'), where('emails', 'array-contains', e), limit(100));
+  test('擁有者寫、受邀者讀得到也列得到；成員、陌生人、匿名讀不到', async () => {
+    await assertSucceeds(setDoc(invDoc(as('ken')), pre()));
+    await assertSucceeds(getDoc(invDoc(as('bob'))));
+    assert((await assertSucceeds(getDocs(mineQ(as('bob'), 'bob@gmail.com')))).size === 1);
+    await assertSucceeds(getDoc(invDoc(env.authenticatedContext('uid_bob', google('Bob@Gmail.com')).firestore())));
+    for (const w of ['ana', 'eve']) await assertFails(getDoc(invDoc(as(w))));
+    await assertFails(getDocs(mineQ(as('eve'), 'bob@gmail.com')));
+    await assertFails(getDocs(query(collection(as('bob'), 'tripInvites'), limit(100))));
+    await assertFails(getDoc(invDoc(env.authenticatedContext('uid_x', { email: 'bob@gmail.com', email_verified: true, firebase: { sign_in_provider: 'anonymous' } }).firestore())));
+  });
+  test('不是擁有者不能寫；不能冒名、夾帶行程、邀請名單外的人', async () => {
+    for (const w of ['ana', 'bob', 'eve']) await assertFails(setDoc(invDoc(as(w)), pre({ owner: USERS[w][0], ownerEmail: USERS[w][1].email })));
+    for (const over of [{ owner: 'uid_ana' }, { ownerEmail: 'boss@gmail.com' }, { data: '{}' }, { emails: ['eve@gmail.com'] }, { emails: [] }, { name: 'x'.repeat(101) }, { savedAt: Timestamp.fromMillis(5) }]) {
+      await assertFails(setDoc(invDoc(as('ken')), pre(over)));
+    }
+    await assertFails(setDoc(invDoc(as('ken'), 'trip00000000none'), pre()));
+  });
+  test('受邀者只能拿掉自己的 email；只有擁有者能刪', async () => {
+    await assertSucceeds(updateDoc(tripDoc(as('ken')), { memberEmails: arrayUnion('eve@gmail.com') }));
+    await assertSucceeds(setDoc(invDoc(as('ken')), pre({ emails: ['bob@gmail.com', 'eve@gmail.com'] })));
+    await assertFails(updateDoc(invDoc(as('bob')), { emails: ['bob@gmail.com'] }));
+    await assertFails(updateDoc(invDoc(as('bob')), { emails: ['eve@gmail.com'], name: '改名' }));
+    await assertSucceeds(updateDoc(invDoc(as('bob')), { emails: ['eve@gmail.com'] }));
+    await assertFails(getDoc(invDoc(as('bob'))));
+    await assertFails(deleteDoc(invDoc(as('eve'))));
+    await assertSucceeds(deleteDoc(invDoc(as('ken'))));
+  });
+});
+
 // ───────────────────────── 舊版同步與其他路徑 ─────────────────────────
 describe('舊版 trips（維持原行為）與其他路徑', () => {
   const legacy = (db, id = 'abcdef1234567890') => doc(db, 'trips', id);
@@ -483,6 +515,29 @@ describe('推送交易 pushIf（js/sync.js、js/auth.js）', () => {
   }
   const anon = (uid) => device('sync.js', uid, { firebase: { sign_in_provider: 'anonymous' } });
   const trip = (name, updatedAt, rev, id = 'linktrip00000001') => ({ id, name, updatedAt, rev });
+  const acct = (who) => device('auth.js', ...USERS[who]);
+
+  test('帳號版：第一次上傳不會蓋掉雲端已有的同一趟，兩台同時傳也只有一台成功', async () => {
+    const a = await acct('ken'), b = await acct('ken'), id = 'accttrip00000001';
+    assert((await a.create(trip('先到', 100, 'r1', id))).ok, '第一次要成功');
+    const r = await b.create(trip('後到', 200, 'r2', id));
+    assert(!r.ok && r.remote.name === '先到' && r.updatedAt === 100, JSON.stringify(r));
+    const id2 = 'accttrip00000002', two = await Promise.all([a.create(trip('A', 100, 'ra', id2)), b.create(trip('B', 100, 'rb', id2))]);
+    assert(two.filter((x) => x.ok).length === 1, JSON.stringify(two));
+    await assertFails((await acct('eve')).create(trip('搶', 300, 'r3', id)));
+  });
+  test('帳號版：邀請 → 受邀者只看到名稱與邀請人 → 加入後才讀得到；婉拒後邀請消失', async () => {
+    const ken = await acct('ken'), eve = await acct('eve'), id = 'accttrip00000003';
+    const invites = (api, want) => new Promise((res, rej) => { const t = setTimeout(() => rej(new Error('等不到邀請清單 ' + want)), 8000); api.watchInvites((l) => { const x = l.filter((v) => v.id === id); if (x.length === want) { clearTimeout(t); res(x); } }, rej); });
+    await ken.create(trip('秘密行程', 100, 'r1', id)); await ken.invite(id, 'Eve@gmail.com');
+    const got = await invites(eve, 1);
+    assert(JSON.stringify(got) === JSON.stringify([{ id, name: '秘密行程', ownerEmail: 'ken@gmail.com' }]), JSON.stringify(got));
+    await assertFails(eve.fetchOne(id));
+    await eve.join(id); assert(JSON.parse((await eve.fetchOne(id)).data).name === '秘密行程', '加入後讀得到'); await invites(eve, 0);
+    await eve.leave(id); await ken.invite(id, 'eve@gmail.com'); await invites(eve, 1);
+    await eve.decline(id); await invites(eve, 0); await assertFails(eve.join(id));
+    [ken, eve].forEach((x) => x.stopAll());
+  });
 
   test('連結同步：雲端沒有才建立、版本對才更新、時間相同但版本碼不同就擋下', async () => {
     const a = await anon('anonA'), b = await anon('anonB');
@@ -505,7 +560,7 @@ describe('推送交易 pushIf（js/sync.js、js/auth.js）', () => {
   });
   test('帳號同步：讀不到不存在的旅程、上傳後成員各自推送也擋得住', async () => {
     const ken = await device('auth.js', ...USERS.ken), ana = await device('auth.js', ...USERS.ana), id = 'accttrip00000001', now = Date.now();
-    await assertFails(ken.fetchOne(id));
+    assert(/找不到/.test(await ken.fetchOne(id).then(() => '', (e) => e.message)), '不存在的旅程要回報找不到');
     await ken.create(trip('Ken 建的', now, 'k1', id));
     assert((await ken.fetchOne(id)).memberUids[0] === 'uid_ken', '自己的讀得到');
     await ken.invite(id, 'ana@gmail.com'); await ana.join(id);

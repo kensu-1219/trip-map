@@ -65,14 +65,15 @@ service cloud.firestore {
       function isMember() { return request.auth.uid in resource.data.memberUids; }
       function isInvited() { return myEmail() in resource.data.memberEmails; }
 
-      // 讀單一旅程：成員或受邀者
-      allow get: if signedIn() && (isMember() || isInvited());
+      // 讀單一旅程：只有成員。受邀者按加入前只看得到 tripInvites 裡的名稱與邀請人
+      // 代碼不存在時可以查（回傳「沒有」）：App 上傳前在同一筆交易裡先確認，才不會蓋掉已經在雲端的同一趟
+      allow get: if signedIn() && (resource == null || isMember());
 
-      // 列表：只能查「memberUids 包含我」或「memberEmails 包含我」
+      // 列表：只能查「memberUids 包含我」
       // （規則會檢查查詢條件本身，查別人的或不加條件都會被拒絕）
       allow list: if signedIn()
         && request.query.limit <= 100
-        && (isMember() || isInvited());
+        && isMember();
 
       // 建立：擁有者是自己、成員只有自己
       allow create: if signedIn()
@@ -143,6 +144,38 @@ service cloud.firestore {
 
       // 刪除：只有擁有者
       allow delete: if signedIn() && isOwner();
+    }
+
+    // ───────── 邀請預覽：受邀者按加入前只看得到這些（沒有行程內容） ─────────
+    // emails＝還沒加入的受邀者。由擁有者的 App 寫，代碼跟旅程相同
+    match /tripInvites/{tripId} {
+      function trip() { return get(/databases/$(database)/documents/userTrips/$(tripId)).data; }
+      function invitedHere() { return myEmail() in resource.data.emails; }
+
+      allow get: if signedIn() && invitedHere();
+      allow list: if signedIn() && request.query.limit <= 100 && invitedHere();
+
+      function ownerWrites() {
+        let d = request.resource.data;
+        let t = trip();
+        return d.keys().hasOnly(['owner', 'ownerEmail', 'name', 'emails', 'savedAt'])
+          && d.keys().hasAll(['owner', 'ownerEmail', 'name', 'emails', 'savedAt'])
+          && t.owner == request.auth.uid
+          && d.owner == request.auth.uid && d.ownerEmail == myEmail()
+          && d.name is string && d.name.size() <= 100
+          && d.emails is list && d.emails.size() >= 1 && d.emails.size() <= 20
+          && t.memberEmails.hasAll(d.emails)
+          && d.savedAt == request.time;
+      }
+      // 受邀者加入或婉拒後，把自己的 email 拿掉（只能拿掉自己）
+      function inviteeClears() {
+        return invitedHere()
+          && changed().hasOnly(['emails'])
+          && request.resource.data.emails == resource.data.emails.removeAll([myEmail()]);
+      }
+      allow create: if signedIn() && ownerWrites();
+      allow update: if signedIn() && (inviteeClears() || ownerWrites());
+      allow delete: if signedIn() && resource.data.owner == request.auth.uid;
     }
 
     // 其他路徑一律拒絕

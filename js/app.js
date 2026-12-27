@@ -7,7 +7,7 @@
   const catIc = (c) => I('c_' + (C.CATS[c] ? c : 'other'));
   const dc = (d) => { const pal = (THEME_PAL[activeTheme()] || C.PALETTE); return d > 0 ? pal[(d - 1) % pal.length] : 'var(--muted)'; };
   const stepIc = (e) => I(/🚌|🚎/.test(e) ? 'bus' : /⛴/.test(e) ? 'ferry' : 'transit');
-  const VERSION = '1.38.0';
+  const VERSION = '1.39.0';
   const STORE_KEY = 'tripmap.v1';
   const $ = (s, el) => (el || document).querySelector(s);
   const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
@@ -2702,7 +2702,7 @@
   function onAcctInvites(list) {
     const u = A.user; if (!u) return;
     const before = A.invites.map((x) => x.id).join();
-    A.invites = list.map(({ id, doc }) => TA().ops.summary(id, doc, u.uid, u.email));
+    A.invites = list.filter((x) => !(A.docs[x.id] || {}).isMember);
     refreshAcctBox(); updateBadge();
     if (A.invites.length && A.invites.map((x) => x.id).join() !== before && !$('#acctBox')) toast(A.invites.length + ' 個旅程邀請等你回覆', 7000, { label: '查看', fn: acctModal });
   }
@@ -2723,7 +2723,8 @@
     const send = async () => { // 回傳前又改過的話，基準只算到送出的那一版
       const at = t.updatedAt || 0, rev = C.uid(), id = t.id, body = JSON.parse(JSON.stringify(Object.assign(cloudCopy(t), { rev, fresh: 1, line: C.uid() })));
       t.syncSent = [ver(at, rev)].concat(t.syncSent || []).slice(0, 5); G.inflight[id] = rev;
-      try { await within(TA().create(body)); } finally { delete G.inflight[id]; }
+      let r = null; try { r = await within(TA().create(body)); } finally { delete G.inflight[id]; }
+      if (r && r.ok === false) { reconcile(t, r.remote, r.updatedAt, false, true); return; } // 別台剛好先傳了同一趟：照規則合併或另存副本
       if (didSend(t, ver(at, rev))) setBase(t, at, rev, body);
       A.remoteAt[id] = at; G.seen.add(id); G.born[id] = Date.now(); delete G.hold[id]; pushSoon(t);
     };
@@ -2844,7 +2845,7 @@
   function acctDecline(id) {
     const v = A.invites.find((x) => x.id === id); if (!v) return;
     confirmModal('婉拒這個邀請？', '「' + esc(v.name || '旅程') + '」（' + esc(v.ownerEmail) + ' 邀請）。婉拒後對方要重新邀請你才看得到。', '婉拒', async () => {
-      try { await TA().leave(id); A.invites = A.invites.filter((x) => x.id !== id); toast('已婉拒'); } catch (e) { toast('失敗：' + acctErrText(e), 6000); }
+      try { await TA().decline(id); A.invites = A.invites.filter((x) => x.id !== id); toast('已婉拒'); } catch (e) { toast('失敗：' + acctErrText(e), 6000); }
     });
   }
   function acctLogoutModal() {
